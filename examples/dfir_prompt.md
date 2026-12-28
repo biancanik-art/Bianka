@@ -1,0 +1,1 @@
+Inspect the synthetic logs in the selected workspace. Search recursively for failed password events, including compressed logs. Use count_all and report coverage. Provide a count, relative paths and 1-based line numbers. Clearly separate directly observed events from any hypotheses. Do not claim attribution or a compromise solely based on authentication failures.

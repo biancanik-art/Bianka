@@ -1,0 +1,306 @@
+use crate::{
+    provider::Provider,
+    session::{PendingCall, Session, Status, Store},
+    tools::{Workspace, definitions},
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::time::Instant;
+
+const MAX_CALLS_PER_RESPONSE: usize = 16;
+const MAX_CALL_ARGUMENT_BYTES: usize = 1024 * 1024 + 64 * 1024;
+
+pub fn console_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+fn parse_response(response: &Value) -> Result<(Value, Vec<PendingCall>)> {
+    if let Some(error) = response["bianka_compat_error"].as_str() {
+        anyhow::bail!("{error}");
+    }
+    ensure!(
+        response.get("done").and_then(Value::as_bool) == Some(true),
+        "model response did not complete"
+    );
+    ensure!(
+        response.get("done_reason").and_then(Value::as_str) != Some("length"),
+        "model response hit its output limit; no partial tool calls executed"
+    );
+    let mut message = response
+        .get("message")
+        .cloned()
+        .context("missing assistant message")?;
+    ensure!(
+        message["role"] == "assistant",
+        "response role was not assistant"
+    );
+    if message.get("content").is_none() {
+        message["content"] = json!("");
+    }
+    ensure!(
+        message["content"].is_string(),
+        "assistant content must be a string"
+    );
+    let mut pending = Vec::new();
+    if let Some(calls) = message.get_mut("tool_calls")
+        && !calls.is_null()
+    {
+        let calls = calls
+            .as_array_mut()
+            .context("tool_calls was not an array")?;
+        ensure!(
+            calls.len() <= MAX_CALLS_PER_RESPONSE,
+            "too many tool calls in a model turn (maximum {MAX_CALLS_PER_RESPONSE})"
+        );
+        for call in calls {
+            let function = call
+                .get_mut("function")
+                .and_then(Value::as_object_mut)
+                .context("missing function object")?;
+            let name = function
+                .get("name")
+                .and_then(Value::as_str)
+                .context("missing function name")?
+                .to_string();
+            ensure!(!name.is_empty() && name.len() <= 128, "invalid tool name");
+            let raw = function
+                .get("arguments")
+                .context("missing tool arguments")?;
+            let arguments = if let Some(s) = raw.as_str() {
+                serde_json::from_str::<Value>(s).context("invalid JSON arguments")?
+            } else {
+                raw.clone()
+            };
+            ensure!(
+                arguments.is_object(),
+                "tool arguments must be a JSON object"
+            );
+            ensure!(
+                serde_json::to_vec(&arguments)?.len() <= MAX_CALL_ARGUMENT_BYTES,
+                "tool arguments exceed limit"
+            );
+            function.insert("arguments".to_string(), arguments.clone());
+            pending.push(PendingCall {
+                name,
+                arguments,
+                started: false,
+            });
+        }
+    }
+    ensure!(
+        !pending.is_empty() || !message["content"].as_str().unwrap_or("").trim().is_empty(),
+        "empty model response without tool calls"
+    );
+    Ok((message, pending))
+}
+
+fn pause(store: &Store, session: &mut Session, reason: String) -> Result<()> {
+    session.status = Status::Paused;
+    session.pause_reason = Some(reason.clone());
+    store.save(session)?;
+    store.event("session_paused", json!({"reason":reason}))?;
+    Ok(())
+}
+
+/// A model turn is persisted before any tool executes. An interrupted Started
+/// operation is not replayed; its outcome must be verified before proceeding.
+fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace) -> Result<()> {
+    while !session.pending.is_empty() {
+        let call = session.pending[0].clone();
+        let start = Instant::now();
+        let output = if call.started {
+            store.event("tool_interrupted",json!({"name":call.name,"arguments":call.arguments,"outcome":"unknown; not replayed"}))?;
+            json!({"ok":false,"error":"A previous process stopped after this operation was marked started. It may or may not have executed; not replayed. Verify current state before retrying.","outcome_unknown":true})
+        } else {
+            session.pending[0].started = true;
+            store.save(session)?;
+            store.event(
+                "tool_started",
+                json!({"name":call.name,"arguments":call.arguments}),
+            )?;
+            eprintln!("[tool] {}", console_text(&call.name));
+            if session.settings.tools_enabled {
+                workspace.execute(&call.name, &call.arguments)
+            } else {
+                json!({"ok":false,"error":"tool execution is disabled for this session"})
+            }
+        };
+        let ok = output["ok"].as_bool().unwrap_or(false);
+        let content = serde_json::to_string(&output)?;
+        session
+            .messages
+            .push(json!({"role":"tool","tool_name":call.name,"content":content}));
+        session.pending.remove(0);
+        session.tool_calls += 1;
+        store.save(session)?;
+        // The snapshot is authoritative for completed tool results; the event log
+        // is supplementary and may have a missing tail after sudden power loss.
+        store.event("tool_finished",json!({"name":call.name,"ok":ok,"elapsed_ms":start.elapsed().as_millis() as u64,"result":output}))?;
+        eprintln!(
+            "[tool] {} {} ({} ms)",
+            console_text(&call.name),
+            if ok { "ok" } else { "error" },
+            start.elapsed().as_millis()
+        );
+    }
+    Ok(())
+}
+
+/// Run until final answer, a configured budget, or a recoverable provider error.
+/// No session compaction/truncation is performed by this harness.
+pub fn run<P: Provider>(
+    store: &Store,
+    session: &mut Session,
+    provider: &P,
+    max_turns: u32,
+) -> Result<()> {
+    ensure!(
+        max_turns > 0 && max_turns <= 1000,
+        "max_turns must be 1..1000"
+    );
+    ensure!(
+        !matches!(session.status, Status::Completed),
+        "session is completed; use continue to add another user message"
+    );
+    let workspace = Workspace::new(
+        &session.settings.workspace,
+        session.settings.allow_write && session.settings.profile == "coding",
+    )?;
+    ensure!(
+        workspace.root() == session.settings.workspace,
+        "workspace canonical path changed; refusing to run"
+    );
+    let tool_defs = if session.settings.tools_enabled {
+        definitions(session.settings.allow_write && session.settings.profile == "coding")
+    } else {
+        vec![]
+    };
+    session.status = Status::Running;
+    session.pause_reason = None;
+    store.save(session)?;
+    store.event(
+        "run_started",
+        json!({"max_turns":max_turns,"history_bytes":session.settings.history_bytes}),
+    )?;
+    for _ in 0..max_turns {
+        drain_pending(store, session, &workspace)?;
+        let size = serde_json::to_vec(&session.messages)?.len();
+        if size > session.settings.history_bytes {
+            let reason = format!(
+                "history is {size} serialized bytes, exceeding configured {} byte limit; no messages dropped. Resume with a larger --history-bytes or start a focused session.",
+                session.settings.history_bytes
+            );
+            pause(store, session, reason.clone())?;
+            eprintln!("[paused] {reason}");
+            return Ok(());
+        }
+        let begin = Instant::now();
+        let turn = session.model_turns + 1;
+        store.event("model_request",json!({"turn":turn,"model":session.settings.model,"message_count":session.messages.len(),"history_bytes":size}))?;
+        eprintln!(
+            "[model] turn {turn}; {} messages; {size} history bytes",
+            session.messages.len()
+        );
+        let response = match provider.chat(
+            &session.settings.model,
+            &session.messages,
+            &tool_defs,
+            session.settings.num_ctx,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let reason = format!("provider error: {error:#}");
+                pause(store, session, reason.clone())?;
+                eprintln!("[paused] {}", console_text(&reason));
+                return Ok(());
+            }
+        };
+        let prompt_tokens = response["prompt_eval_count"].as_u64();
+        let generated_tokens = response["eval_count"].as_u64();
+        session.prompt_tokens_reported = session
+            .prompt_tokens_reported
+            .saturating_add(prompt_tokens.unwrap_or(0));
+        session.generated_tokens_reported = session
+            .generated_tokens_reported
+            .saturating_add(generated_tokens.unwrap_or(0));
+        session.model_turns += 1;
+        store.event("model_response",json!({"turn":turn,"elapsed_ms":begin.elapsed().as_millis() as u64,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens,"done_reason":response["done_reason"],"protocol":response["bianka_protocol"]}))?;
+        let (message, pending) = match parse_response(&response) {
+            Ok(value) => value,
+            Err(error) => {
+                // Preserve rejected response for diagnostics without executing it or
+                // inserting malformed messages into the model's conversation.
+                store.event(
+                    "model_response_rejected",
+                    json!({"response":response,"error":format!("{error:#}")}),
+                )?;
+                let reason = format!("invalid or incomplete model response: {error:#}");
+                pause(store, session, reason.clone())?;
+                eprintln!("[paused] {}", console_text(&reason));
+                return Ok(());
+            }
+        };
+        let answer = message["content"].as_str().unwrap_or("").to_string();
+        if !pending.is_empty() && !session.settings.tools_enabled {
+            let reason = "model returned tool calls while tools were disabled".to_string();
+            store.event(
+                "model_response_rejected",
+                json!({"response":response,"error":reason}),
+            )?;
+            pause(store, session, reason.clone())?;
+            eprintln!("[paused] {reason}");
+            return Ok(());
+        }
+        session.messages.push(message);
+        session.pending = pending;
+        if session.pending.is_empty() {
+            session.status = Status::Completed;
+            store.save(session)?;
+            store.event(
+                "session_completed",
+                json!({"model_turns":session.model_turns,"tool_calls":session.tool_calls}),
+            )?;
+            println!("{}", console_text(&answer));
+            return Ok(());
+        }
+        store.save(session)?;
+        if !answer.trim().is_empty() {
+            eprintln!("[assistant] {}", console_text(&answer));
+        }
+    }
+    drain_pending(store, session, &workspace)?;
+    let reason = format!("model turn budget reached ({max_turns}); resume to continue");
+    pause(store, session, reason.clone())?;
+    eprintln!("[paused] {reason}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_calls_preserves_thinking_and_normalizes_arguments() {
+        let response = json!({"done":true,"message":{"role":"assistant","content":"","thinking":"plan","tool_calls":[{"function":{"name":"read_file","arguments":"{\"path\":\"a.log\"}"}}]}});
+        let (message, pending) = parse_response(&response).unwrap();
+        assert_eq!(message["thinking"], "plan");
+        assert_eq!(pending[0].arguments["path"], "a.log");
+        assert_eq!(
+            message["tool_calls"][0]["function"]["arguments"]["path"],
+            "a.log"
+        );
+    }
+    #[test]
+    fn reject_partial_bad_and_empty() {
+        for response in [
+            json!({"done":false,"message":{"role":"assistant","content":"a"}}),
+            json!({"done":true,"done_reason":"length","message":{"role":"assistant","content":"a"}}),
+            json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read_file","arguments":"bad"}}]}}),
+            json!({"done":true,"message":{"role":"assistant","content":""}}),
+        ] {
+            assert!(parse_response(&response).is_err());
+        }
+    }
+}

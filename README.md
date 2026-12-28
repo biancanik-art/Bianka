@@ -1,1 +1,124 @@
-# Bianka
+# Bianka 0.2.0
+
+An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files.
+
+## Install on Windows, Linux or macOS
+
+Install a current stable Rust toolchain from <https://rustup.rs/> and a native linker/compiler (on Windows MSVC, the Microsoft C++ build tools and Windows SDK). A Rust version of at least 1.89 is declared; development testing used Rust 1.101.0. Start your existing Ollama service normally, then from the extracted `bianka` source directory:
+
+```powershell
+cargo install --path . --locked
+bianka
+```
+
+This installs the executable in Cargo's bin directory (typically `%USERPROFILE%\.cargo\bin` on Windows). If PowerShell cannot find it, open a fresh shell and verify that the Cargo bin directory is on PATH. Alternatively:
+
+```powershell
+cargo build --release --locked
+.\target\release\bianka.exe
+```
+
+On Linux/macOS, the equivalent executable is `./target/release/bianka`. Use `cargo test --locked --all-targets` to run the test suite. `scripts/build.ps1` and `scripts/build.sh` are optional wrappers. The GitHub CI matrix is included in source; it runs build, format, lint and tests on Windows, macOS and Linux when enabled on GitHub.
+
+## Interactive use
+
+Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
+
+```text
+Bianka 0.2.0  |  local model workspace
+Installed models:
+    1. your-local-model:tag
+model > 1
+bianka > Hello
+bianka > Search these logs for failed password events.
+bianka > /tools
+bianka > /exit
+```
+
+This illustration is not captured output from a real model. Model names are discovered at startup through the local server.
+
+| Interactive command | Function |
+|---|---|
+| `/models` | Refresh installed local models and show sizes if reported. |
+| `/model` or `/model 1` | Select a model by number or exact tag; remembered. With no argument, select at the next prompt. |
+| `/add <tag>` | Select an installed model or ask before pulling the specified model through Ollama. A download may require substantial disk space and network access. |
+| `/tools` | List enabled tools and the active protocol. |
+| `/protocol auto` | Try native tool calling and automatically adapt if the server explicitly rejects tools. Default. |
+| `/protocol text` | Force Bianka's JSON compatibility protocol. |
+| `/protocol native` | Force Ollama native tool calling. |
+| `/protocol off` | Plain chat, all tools disabled. |
+| `/workspace <path>` | Select the directory tools can access. Defaults to your current working directory at startup; not saved across launches. |
+| `/profile general`, `/profile dfir`, `/profile coding` | Choose a built-in skill profile. |
+| `/write on`, `/write off` | Authorize/revoke file edits in coding mode. Writes are never enabled by default on new launches. |
+| `/context 163840` or `/context default` | Request a specific context size, or use Ollama's default; actual capacity depends on model and hardware. |
+| `/timeout <seconds>` | Adjust request timeout. |
+| `/history <bytes>` | Adjust the guard on serialized conversation bytes (not tokens). |
+| `/new` | Start a new conversation and preserve the previous checkpoint. |
+| `/sessions` | List saved conversations. |
+| `/resume [UUID]` | Resume a paused session or reopen a completed one. |
+| `/status` | Show current workspace, model, profile, protocol and context. |
+| `/paste` | Enter a multiline prompt, ending with `/end` on its own line. |
+| `/help`, `/exit` | Show commands or exit. |
+
+Changing model, workspace, profile, protocol or write permission opens a fresh conversation rather than silently mixing histories or widening the scope of an existing task. The previous session remains saved. Use `/resume` to explicitly reopen it. The model, profile, protocol and limits are saved in `~/.bianka/config.json`; session data goes in `~/.bianka/sessions/`. Workspace and write permission are not saved as startup defaults. A selected session retains its own settings. The state directory must remain outside the selected workspace. If launching from your home/drive root encompasses the state folder, choose a narrower workspace when prompted or use a state directory on a separate volume.
+
+For one-off interactive overrides:
+
+```powershell
+bianka --workspace 'C:\cases\contoso' --model '<installed-model-tag>'
+```
+
+## Models without native tools
+
+Some models, including an Ornith build reported by the user, reject a native `tools` array with HTTP 400 `does not support tools`. No change to Ollama is required.
+
+In `auto` mode, Bianka initially requests native tool calling. On a specifically recognized HTTP 400 tool-unsupported error, it switches that model to a JSON compatibility protocol for the current process. The model receives registered tool schemas and a strict response envelope through ordinary chat/JSON mode (`format: "json"`); it does not receive a native `tools` field or `tool` role messages. Bianka converts validated calls into the same canonical internal tools used for native function calls, executes them through the Rust permission checks, and passes the results as clearly marked untrusted data. Canonical session records are retained. The model never gets to execute arbitrary code just by printing a string. Malformed/partial envelopes are rejected and the session pauses; `/resume` retries without silently executing invalid calls.
+
+The compatibility protocol depends on the local model following the envelope and the server supporting JSON mode. It is not equivalent to adding native tool-call training to a model. The real Ornith model has not yet been tested with this version; the exact reported 400 scenario and follow-up tool execution were tested with a mock Ollama HTTP server. Force `/protocol text` to skip the initial native probe; use `/protocol off` for plain chat if a particular model does not follow the JSON protocol.
+
+API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/capabilities/tool-calling>, <https://docs.ollama.com/capabilities/structured-outputs>.
+
+## Built-in tools
+
+| Tool | Behavior |
+|---|---|
+| `list_files` | Recursively lists regular files, sizes and UTC filesystem mtimes. |
+| `read_file` | Bounded, 1-based text line view, including `.gz` decompression. |
+| `search_text` | Recursive literal/Rust regex search in UTF-8 logs and `.gz`; matches, relative paths, lines, byte offsets and coverage counters. |
+| `sha256_file` | Streams SHA-256 over exact on-disk bytes. |
+| `write_file` | Only in coding mode with explicit write permission; creates or hash-guarded replaces a UTF-8 file. |
+
+Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
+
+DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell, subprocess or MCP tool in this version. The next development milestones are controlled terminal execution and MCP, followed by forensic parsers, timeline and agent orchestration, then a richer UI.
+
+## Scripted CLI (optional)
+
+The interactive launcher is the default. These commands remain for scripting, repeatability and troubleshooting:
+
+```powershell
+bianka models
+bianka run --model '<installed-model-tag>' --workspace 'C:\cases\contoso' --profile dfir --prompt 'Find authentication failures; cite evidence and incomplete coverage.'
+bianka run --model '<installed-model-tag>' --prompt 'hello' --no-tools
+bianka run --model '<installed-model-tag>' --tool-mode text --prompt 'List files.'
+bianka sessions
+bianka show <SESSION-UUID>
+bianka resume <SESSION-UUID>
+bianka continue <SESSION-UUID> --prompt 'Correlate the other logs.'
+bianka events <SESSION-UUID>
+bianka tool --workspace 'C:\cases\contoso' search_text --args '{"query":"failed password","case_sensitive":false,"count_all":true}'
+```
+
+Replace placeholders with actual values. Use PowerShell 7.3+ standard native argument passing for inline JSON; on older shells JSON quoting varies. The direct `tool` command is always read-only. `run` defaults the workspace to the current directory and allows `--prompt-file` instead of `--prompt`. `--num-ctx`, `--timeout-secs`, `--retries`, `--history-bytes`, `--max-turns` and `--skill` are available for explicit scripted overrides. `--state-dir` is global; use the same path for subsequent sessions. To recover a 0.1.0 KHarness checkpoint without modifying it manually, use `bianka --state-dir "$HOME\.kharness"` and `/resume <UUID>`, or the scripted `resume`. New sessions default to `.bianka`; old settings without a tool mode default to `auto`.
+
+## Persistence and local-data policy
+
+Per-session `session.json` contains exact canonical messages and tool results, persisted settings, pending calls, status and cumulative server-reported usage. `events.jsonl` is a supplemental UTC journal of requests, tool arguments/results, errors, pause and completion. Exclusive session locks reject simultaneous writers. A started operation whose outcome is unknown after interruption is not replayed; verify state before retrying. Sudden power loss or abrupt interruption may affect the journal tail. Journal is not signed/tamper-evident. Both files may contain sensitive evidence; use encrypted storage and suitable ACLs. Unix state directories/files are private by default; Windows uses inherited ACLs.
+
+The HTTP client only connects to explicit loopback Ollama origins (`http://127.0.0.1` or `http://[::1]`), disables proxies and redirects, and rejects obvious cloud-model tags. The local Ollama process can still have downstream connectivity; for sensitive investigations use an installed local model, disable cloud features by your own Ollama configuration if appropriate (see <https://docs.ollama.com/faq>), and enforce OS-level egress restrictions. Bianka does not modify the server. `/add` is a user-initiated network/download operation, not a model tool. No file contents or chat prompts are included in pull requests.
+
+Timeouts, heartbeat and retries help recover API failures. No history is silently removed by Bianka; the history byte guard pauses an oversized session. Ollama can still enforce/truncate its own context limit. The current CLI uses complete responses, not token streaming. Bianka does not validate the truth of a model's conclusions; independent forensic verification is required. No timestamp parsing, timezone inference, EVTX or format-aware timeline parser has been added yet.
+
+## Verification
+
+See `TEST_RESULTS.md` for actual unit, mock HTTP and synthetic evidence tests. No real Ollama model ran in the development environment. The source is built and tested on Linux; Windows/macOS execution remains for CI or a target-machine test.

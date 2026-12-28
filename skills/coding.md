@@ -1,0 +1,1 @@
+Inspect relevant files before proposing changes. Use small reversible changes and check expected file hashes before requesting edits. If writes are not enabled, provide a concrete patch in the answer. Do not claim to have built or tested anything without tool evidence. Distinguish observed failures from hypotheses. Preserve existing behavior and document limitations.

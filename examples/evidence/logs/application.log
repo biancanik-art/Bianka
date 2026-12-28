@@ -1,0 +1,2 @@
+2026-12-01T10:00:00Z host=host01 service=example event="service started"
+2026-12-01T10:07:00Z host=host01 service=example event="service stopped"

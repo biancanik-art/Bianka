@@ -1,0 +1,4 @@
+2026-12-01T10:00:00Z host=host01 event="authentication success" user=analyst
+2026-12-01T10:03:00Z host=host01 event="failed password" user=example
+2026-12-01T10:04:00Z host=host01 event="failed password" user=example
+2026-12-01T10:05:00Z host=host01 event="authentication success" user=analyst

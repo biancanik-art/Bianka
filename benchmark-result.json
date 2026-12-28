@@ -1,0 +1,10 @@
+{
+  "synthetic_lines": 3000000,
+  "bytes": 195009000,
+  "matching_lines": 3000,
+  "coverage_complete": true,
+  "wall_seconds": 0.406,
+  "lines_per_second": 7386825,
+  "mib_per_second": 457.92,
+  "result": "passed"
+}
