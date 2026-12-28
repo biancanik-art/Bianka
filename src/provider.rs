@@ -42,7 +42,7 @@ struct HttpFailure {
 }
 impl std::fmt::Display for HttpFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Ollama HTTP {}: {}", self.status, self.detail)
+        write!(f, "Provider HTTP {}: {}", self.status, self.detail)
     }
 }
 impl std::error::Error for HttpFailure {}
@@ -57,27 +57,47 @@ fn tools_rejected(error: &anyhow::Error) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    #[default]
+    Ollama,
+    Openai,
+}
+
 pub struct Ollama {
     base: Url,
+    backend: Backend,
+    api_key: Option<String>,
     client: Client,
     retries: u8,
     mode: ToolMode,
+    allow_cloud: bool,
     text_models: RefCell<HashSet<String>>,
 }
 
-pub fn validate_model(model: &str) -> Result<()> {
+pub fn is_cloud_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.ends_with(":cloud") || lower.ends_with("-cloud")
+}
+
+pub fn validate_model_access(model: &str, allow_cloud: bool) -> Result<()> {
     ensure!(
         !model.trim().is_empty()
             && model.len() <= 256
             && !model.chars().any(|c| c.is_whitespace() || c.is_control()),
         "invalid model name"
     );
-    let lower = model.to_ascii_lowercase();
     ensure!(
-        !lower.ends_with(":cloud") && !lower.ends_with("-cloud"),
-        "cloud model names are disabled"
+        allow_cloud || !is_cloud_model(model),
+        "cloud model requires explicit opt-in via --cloud or /cloud on"
     );
     Ok(())
+}
+
+#[cfg(test)]
+fn validate_model(model: &str) -> Result<()> {
+    validate_model_access(model, false)
 }
 
 fn endpoint(base: &str) -> Result<Url> {
@@ -102,6 +122,49 @@ fn endpoint(base: &str) -> Result<Url> {
 
 impl Ollama {
     pub fn new(base: &str, timeout_secs: u64, retries: u8) -> Result<Self> {
+        Self::connect(Backend::Ollama, base, timeout_secs, retries, false)
+    }
+    pub fn connect(
+        backend: Backend,
+        base: &str,
+        timeout_secs: u64,
+        retries: u8,
+        cloud: bool,
+    ) -> Result<Self> {
+        let (base, api_key) = match backend {
+            Backend::Ollama => (endpoint(base)?, None),
+            Backend::Openai => {
+                ensure!(
+                    cloud,
+                    "OpenAI-compatible endpoint requires --cloud or /cloud on"
+                );
+                let mut url = Url::parse(base).context("invalid API endpoint")?;
+                ensure!(
+                    (url.scheme() == "https"
+                        || (url.scheme() == "http"
+                            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))))
+                        && url.host_str().is_some(),
+                    "cloud endpoint must use HTTPS (HTTP is allowed only on loopback)"
+                );
+                ensure!(
+                    url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none(),
+                    "endpoint may not contain credentials, query or fragment"
+                );
+                let path = format!("{}/", url.path().trim_end_matches('/'));
+                url.set_path(&path);
+                let key = std::env::var("BIANKA_API_KEY")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty());
+                ensure!(
+                    key.is_some() || url.scheme() == "http",
+                    "set BIANKA_API_KEY in the environment before launching Bianka"
+                );
+                (url, key)
+            }
+        };
         ensure!(
             (1..=86400).contains(&timeout_secs),
             "timeout must be 1..86400 seconds"
@@ -115,16 +178,23 @@ impl Ollama {
             .build()
             .context("create HTTP client")?;
         Ok(Self {
-            base: endpoint(base)?,
+            base,
+            backend,
+            api_key,
             client,
             retries,
             mode: ToolMode::Auto,
+            allow_cloud: cloud,
             text_models: RefCell::new(HashSet::new()),
         })
     }
 
     pub fn with_mode(mut self, mode: ToolMode) -> Self {
         self.mode = mode;
+        self
+    }
+    pub fn with_cloud(mut self, enabled: bool) -> Self {
+        self.allow_cloud = enabled;
         self
     }
     pub fn protocol(&self, model: &str) -> &'static str {
@@ -136,11 +206,24 @@ impl Ollama {
         }
     }
     pub fn pull(&self, model: &str) -> Result<Value> {
-        validate_model(model)?;
+        ensure!(
+            self.backend == Backend::Ollama,
+            "remote API models do not need downloading"
+        );
+        validate_model_access(model, self.allow_cloud)?;
         self.request("api/pull", Some(&json!({"model":model,"stream":false})))
     }
     pub fn models(&self) -> Result<Value> {
-        self.request("api/tags", None)
+        if self.backend == Backend::Ollama {
+            return self.request("api/tags", None);
+        }
+        let value = self.request("models", None)?;
+        let data = value["data"]
+            .as_array()
+            .context("missing models data array")?;
+        Ok(
+            json!({"models": data.iter().filter_map(|m| m["id"].as_str().map(|name| json!({"name":name}))).collect::<Vec<_>>()}),
+        )
     }
 
     fn request(&self, path: &str, body: Option<&Value>) -> Result<Value> {
@@ -167,7 +250,12 @@ impl Ollama {
                     Some(data) => self.client.post(url.clone()).json(data),
                     None => self.client.get(url.clone()),
                 };
-                let response = request.send().context("Ollama request failed")?;
+                let request = if let Some(key) = &self.api_key {
+                    request.bearer_auth(key)
+                } else {
+                    request
+                };
+                let response = request.send().context("provider request failed")?;
                 let status = response.status();
                 let mut bytes = Vec::new();
                 response
@@ -187,7 +275,13 @@ impl Ollama {
                     let value: Value =
                         serde_json::from_slice(&bytes).context("invalid JSON from Ollama")?;
                     if let Some(error) = value.get("error") {
-                        bail!("Ollama error: {}", error);
+                        let detail = error.to_string();
+                        let redacted = if let Some(key) = &self.api_key {
+                            detail.replace(key, "[redacted]")
+                        } else {
+                            detail
+                        };
+                        bail!("Provider error: {}", redacted);
                     }
                     return Ok(value);
                 }
@@ -195,8 +289,13 @@ impl Ollama {
                     let transient = status.is_server_error()
                         || status == StatusCode::TOO_MANY_REQUESTS
                         || status == StatusCode::REQUEST_TIMEOUT;
-                    let detail: String =
-                        String::from_utf8_lossy(&bytes).chars().take(500).collect();
+                    let raw = String::from_utf8_lossy(&bytes);
+                    let redacted = if let Some(key) = &self.api_key {
+                        raw.replace(key, "[redacted]")
+                    } else {
+                        raw.into_owned()
+                    };
+                    let detail: String = redacted.chars().take(500).collect();
                     if !transient || attempt == self.retries {
                         return Err(HttpFailure { status, detail }.into());
                     }
@@ -215,6 +314,89 @@ impl Ollama {
     }
 }
 
+/// Convert persisted canonical tool messages into OpenAI's call-ID protocol.
+fn openai_history(messages: &[Value]) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let mut pending = std::collections::VecDeque::new();
+    for (i, m) in messages.iter().enumerate() {
+        let role = m["role"].as_str().context("missing message role")?;
+        let mut msg = json!({"role":role,"content":m["content"].as_str().unwrap_or("")});
+        if role == "assistant" {
+            if let Some(calls) = m["tool_calls"].as_array() {
+                let mut encoded = Vec::new();
+                for (j, call) in calls.iter().enumerate() {
+                    let id = call["id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("call_{i}_{j}"));
+                    pending.push_back(id.clone());
+                    encoded.push(json!({"id":id,"type":"function","function":{"name":call["function"]["name"],"arguments":serde_json::to_string(&call["function"]["arguments"])?}}));
+                }
+                msg["tool_calls"] = json!(encoded);
+            }
+        } else if role == "tool" {
+            msg["tool_call_id"] = json!(
+                pending
+                    .pop_front()
+                    .context("tool output without matching call")?
+            );
+        }
+        out.push(msg);
+    }
+    ensure!(pending.is_empty(), "unfinished tool history");
+    Ok(out)
+}
+fn normalize_openai(raw: Value) -> Result<Value> {
+    let choice = raw["choices"]
+        .as_array()
+        .and_then(|a| a.first())
+        .context("missing chat completion choice")?;
+    let finish = choice["finish_reason"]
+        .as_str()
+        .context("missing completion finish_reason")?;
+    let mut msg = choice["message"].clone();
+    ensure!(msg.is_object(), "missing completion message");
+    if msg["content"].is_null() {
+        msg["content"] = json!("");
+    }
+    Ok(
+        json!({"done":true,"done_reason": if matches!(finish,"stop"|"tool_calls") { finish } else { "length" }, "message":msg,"prompt_eval_count":raw["usage"]["prompt_tokens"],"eval_count":raw["usage"]["completion_tokens"]}),
+    )
+}
+impl Ollama {
+    fn openai_chat(&self, model: &str, messages: &[Value], tools: &[Value]) -> Result<Value> {
+        let mut body = json!({"model":model,"messages":openai_history(messages)?,"stream":false});
+        if tools.is_empty() {
+            let mut r = normalize_openai(self.request("chat/completions", Some(&body))?)?;
+            r["bianka_protocol"] = json!("off");
+            return Ok(r);
+        }
+        if self.mode != ToolMode::Text
+            && !(self.mode == ToolMode::Auto && self.text_models.borrow().contains(model))
+        {
+            body["tools"] = json!(tools);
+            match self.request("chat/completions", Some(&body)) {
+                Ok(raw) => {
+                    let mut r = normalize_openai(raw)?;
+                    r["bianka_protocol"] = json!("native");
+                    return Ok(r);
+                }
+                Err(e) if self.mode == ToolMode::Auto && tools_rejected(&e) => {
+                    self.text_models.borrow_mut().insert(model.to_owned());
+                    eprintln!("[provider] using JSON text compatibility");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        body.as_object_mut().unwrap().remove("tools");
+        body["messages"] = json!(compat::encode_history(messages, tools));
+        body["response_format"] = json!({"type":"json_object"});
+        Ok(compat::normalize(normalize_openai(
+            self.request("chat/completions", Some(&body))?,
+        )?))
+    }
+}
+
 impl Provider for Ollama {
     fn chat(
         &self,
@@ -223,7 +405,10 @@ impl Provider for Ollama {
         tools: &[Value],
         num_ctx: Option<u32>,
     ) -> Result<Value> {
-        validate_model(model)?;
+        validate_model_access(model, self.allow_cloud)?;
+        if self.backend == Backend::Openai {
+            return self.openai_chat(model, messages, tools);
+        }
         let mut body = json!({"model":model, "messages":messages, "stream":false});
         if let Some(ctx) = num_ctx {
             body["options"] = json!({"num_ctx": ctx});

@@ -1,6 +1,6 @@
-# Bianka 0.2.0
+# Bianka 0.3.0
 
-An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files.
+An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
 ## Install on Windows, Linux or macOS
 
@@ -20,12 +20,67 @@ cargo build --release --locked
 
 On Linux/macOS, the equivalent executable is `./target/release/bianka`. Use `cargo test --locked --all-targets` to run the test suite. `scripts/build.ps1` and `scripts/build.sh` are optional wrappers. The GitHub CI matrix is included in source; it runs build, format, lint and tests on Windows, macOS and Linux when enabled on GitHub.
 
+## Quick start on a cloud VM (local inference)
+
+Bianka is a harness, not a model runtime. Install [Ollama](https://docs.ollama.com/) separately on the VM, start it there, and install Rust/Bianka from this source. Local inference needs sufficient VM RAM or GPU and disk for the selected model. The same commands work on Windows, Linux and macOS with appropriate shell syntax. Example on Linux, from the source checkout:
+
+```bash
+cargo install --path . --locked
+mkdir -p ~/work
+cd ~/work
+bianka
+```
+
+The first run lists existing models. `/add <model:tag>` pulls a model through the VM's Ollama server after confirmation. Existing models do not need to be downloaded again. Do not copy model files from another machine unless you intentionally want to migrate them.
+
+## Optional cloud inference
+
+Local Ollama is the default. Cloud permission is never saved as an authorization; pass `--cloud` or type `/cloud on` for the current launch. Cloud providers may receive prompts, conversation history and evidence/tool results; only use data you are authorized to send. Local Ollama can have downstream connectivity outside Bianka's control. For strict offline use disable cloud features in Ollama and enforce egress controls on the host. Model-tag checks alone cannot prove a server is offline.
+
+### Ollama-hosted cloud (through existing local Ollama)
+
+```powershell
+ollama signin
+bianka --cloud --model gemma4:cloud
+```
+
+Use a model actually available to your Ollama account. `/cloud on` then `/model gemma4:cloud` also works; no local weights are pulled for explicitly named cloud models. This route uses the local Ollama server and its authentication. See [Ollama cloud models](https://docs.ollama.com/cloud/models).
+
+### OpenAI-compatible hosted API (no Ollama required)
+
+Set `BIANKA_API_KEY` in your process environment using your provider's key. Never put keys in command-line arguments, prompts, files tracked by Git, or chat. Example, after securely setting the environment variable:
+
+```powershell
+bianka --cloud --backend openai --endpoint 'https://your-provider.example/v1' --model 'your-model-id'
+```
+
+Replace the URL and model identifier with the actual provider values. Bianka uses the endpoint's `chat/completions` and optionally `models` routes. It supports non-streaming standard Chat Completions messages, tool-call IDs, usage counts, and the optional JSON compatibility protocol; not every API supports every feature. `/provider openai https://your-provider.example/v1` switches backend after `/cloud on`; `/provider ollama` returns to the local server. Direct endpoints use HTTPS with no redirects; loopback HTTP is supported for testing. The provider key is read from the environment, not persisted in Bianka config/checkpoints. The Ollama context-size setting is not sent to OpenAI-compatible endpoints because there is no portable equivalent.
+
+## Unattended mode
+
+Read-only DFIR and general tools already run without per-call confirmation. In a **trusted coding workspace**, enable a single permission grant:
+
+```text
+/profile coding
+/auto on
+```
+
+Or launch from the trusted workspace with `bianka --auto`. This authorizes hash-guarded workspace file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. No arbitrary shell strings, user-supplied arguments, or MCP execution are exposed. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
+
+For noninteractive work on a Linux VM, keep the command running in a terminal multiplexer such as `tmux`, or a supervised job. For example, from a trusted source folder:
+
+```bash
+bianka run --profile coding --auto --model YOUR_INSTALLED_MODEL --max-turns 100 --prompt 'Inspect the project and run its tests.'
+```
+
+This runs without per-call approvals; replace the tag and task. Do not disconnect an unsupervised SSH process and assume it will stay alive. No cloud VM is created or managed by Bianka itself.
+
 ## Interactive use
 
 Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
 
 ```text
-Bianka 0.2.0  |  local model workspace
+Bianka 0.3.0  |  local model workspace
 Installed models:
     1. your-local-model:tag
 model > 1
@@ -39,7 +94,11 @@ This illustration is not captured output from a real model. Model names are disc
 
 | Interactive command | Function |
 |---|---|
-| `/models` | Refresh installed local models and show sizes if reported. |
+| `/models` | Refresh models, show sizes if reported, and enter number/name selection. |
+| `/cloud on`, `/cloud off` | Grant/revoke cloud permission during this launch. |
+| `/provider ollama`, `/provider openai URL` | Switch inference backend. |
+| `/auto on`, `/auto off` | Grant/revoke unattended coding edits and fixed registered tasks. |
+| `/turns 100` | Configure per-run model turn budget. |
 | `/model` or `/model 1` | Select a model by number or exact tag; remembered. With no argument, select at the next prompt. |
 | `/add <tag>` | Select an installed model or ask before pulling the specified model through Ollama. A download may require substantial disk space and network access. |
 | `/tools` | List enabled tools and the active protocol. |
@@ -60,7 +119,7 @@ This illustration is not captured output from a real model. Model names are disc
 | `/paste` | Enter a multiline prompt, ending with `/end` on its own line. |
 | `/help`, `/exit` | Show commands or exit. |
 
-Changing model, workspace, profile, protocol or write permission opens a fresh conversation rather than silently mixing histories or widening the scope of an existing task. The previous session remains saved. Use `/resume` to explicitly reopen it. The model, profile, protocol and limits are saved in `~/.bianka/config.json`; session data goes in `~/.bianka/sessions/`. Workspace and write permission are not saved as startup defaults. A selected session retains its own settings. The state directory must remain outside the selected workspace. If launching from your home/drive root encompasses the state folder, choose a narrower workspace when prompted or use a state directory on a separate volume.
+Changing model, workspace, profile, protocol or write permission opens a fresh conversation rather than silently mixing histories or widening the scope of an existing task. The previous session remains saved. Use `/resume` to explicitly reopen it. The model, profile, protocol and limits are saved in `~/.bianka/config.json`; session data goes in `~/.bianka/sessions/`. The previous workspace is remembered only as a fallback when launching from an ancestor of the state folder. Write, auto and cloud permissions are not saved as startup defaults. A selected session retains its own settings. The state directory must remain outside the selected workspace. If launching from your home/drive root encompasses the state folder, choose a narrower workspace when prompted or use a state directory on a separate volume.
 
 For one-off interactive overrides:
 
@@ -87,10 +146,11 @@ API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/
 | `search_text` | Recursive literal/Rust regex search in UTF-8 logs and `.gz`; matches, relative paths, lines, byte offsets and coverage counters. |
 | `sha256_file` | Streams SHA-256 over exact on-disk bytes. |
 | `write_file` | Only in coding mode with explicit write permission; creates or hash-guarded replaces a UTF-8 file. |
+| `run_task` | Only in explicitly enabled coding auto mode; fixed git status/diff and Cargo check/test recipes. |
 
 Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
 
-DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell, subprocess or MCP tool in this version. The next development milestones are controlled terminal execution and MCP, followed by forensic parsers, timeline and agent orchestration, then a richer UI.
+DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell or MCP tool in this version. The fixed coding tasks are the first controlled subprocess capability. MCP, additional command policies, forensic parsers, timelines, streaming and agent orchestration remain future work.
 
 ## Scripted CLI (optional)
 
@@ -115,10 +175,10 @@ Replace placeholders with actual values. Use PowerShell 7.3+ standard native arg
 
 Per-session `session.json` contains exact canonical messages and tool results, persisted settings, pending calls, status and cumulative server-reported usage. `events.jsonl` is a supplemental UTC journal of requests, tool arguments/results, errors, pause and completion. Exclusive session locks reject simultaneous writers. A started operation whose outcome is unknown after interruption is not replayed; verify state before retrying. Sudden power loss or abrupt interruption may affect the journal tail. Journal is not signed/tamper-evident. Both files may contain sensitive evidence; use encrypted storage and suitable ACLs. Unix state directories/files are private by default; Windows uses inherited ACLs.
 
-The HTTP client only connects to explicit loopback Ollama origins (`http://127.0.0.1` or `http://[::1]`), disables proxies and redirects, and rejects obvious cloud-model tags. The local Ollama process can still have downstream connectivity; for sensitive investigations use an installed local model, disable cloud features by your own Ollama configuration if appropriate (see <https://docs.ollama.com/faq>), and enforce OS-level egress restrictions. Bianka does not modify the server. `/add` is a user-initiated network/download operation, not a model tool. No file contents or chat prompts are included in pull requests.
+By default the HTTP client connects only to explicit loopback Ollama origins (`http://127.0.0.1` or `http://[::1]`) and rejects obvious cloud-model tags. With explicit cloud authorization it permits cloud tags and HTTPS OpenAI-compatible endpoints. Proxies and redirects remain disabled. The local Ollama process can still have downstream connectivity; for sensitive investigations use an installed local model, disable cloud features by your own Ollama configuration if appropriate (see <https://docs.ollama.com/faq>), and enforce OS-level egress restrictions. Bianka does not modify the server. `/add` is a user-initiated network/download operation, not a model tool. No file contents or chat prompts are included in pull requests.
 
 Timeouts, heartbeat and retries help recover API failures. No history is silently removed by Bianka; the history byte guard pauses an oversized session. Ollama can still enforce/truncate its own context limit. The current CLI uses complete responses, not token streaming. Bianka does not validate the truth of a model's conclusions; independent forensic verification is required. No timestamp parsing, timezone inference, EVTX or format-aware timeline parser has been added yet.
 
 ## Verification
 
-See `TEST_RESULTS.md` for actual unit, mock HTTP and synthetic evidence tests. No real Ollama model ran in the development environment. The source is built and tested on Linux; Windows/macOS execution remains for CI or a target-machine test.
+See `TEST_RESULTS.md` for actual unit, mock HTTP and synthetic evidence tests. No real Ollama model ran in the development environment. The source is built and tested on Linux with synthetic HTTP fixtures; Windows/macOS execution and real cloud/local model inference remain for CI or target-machine testing.

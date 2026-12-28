@@ -23,6 +23,8 @@ pub enum Status {
 pub struct Settings {
     pub model: String,
     pub endpoint: String,
+    #[serde(default)]
+    pub backend: crate::provider::Backend,
     pub workspace: PathBuf,
     pub profile: String,
     pub num_ctx: Option<u32>,
@@ -33,6 +35,10 @@ pub struct Settings {
     #[serde(default)]
     pub tool_mode: crate::provider::ToolMode,
     pub allow_write: bool,
+    #[serde(default)]
+    pub allow_tasks: bool,
+    #[serde(default)]
+    pub cloud_authorized: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

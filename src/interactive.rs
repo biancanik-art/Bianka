@@ -8,7 +8,7 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use bianka::{
     engine::{console_text, run},
-    provider::{Ollama, ToolMode, validate_model},
+    provider::{Backend, Ollama, ToolMode, is_cloud_model, validate_model_access},
     session::{self, Session, Settings, Status, Store},
     tools::{Workspace, definitions},
 };
@@ -27,6 +27,8 @@ use uuid::Uuid;
 struct Config {
     model: Option<String>,
     endpoint: String,
+    backend: Backend,
+    last_workspace: Option<PathBuf>,
     profile: String,
     num_ctx: Option<u32>,
     timeout_secs: u64,
@@ -41,6 +43,8 @@ impl Default for Config {
         Self {
             model: None,
             endpoint: "http://127.0.0.1:11434".into(),
+            backend: Backend::Ollama,
+            last_workspace: None,
             profile: "general".into(),
             num_ctx: None,
             timeout_secs: 900,
@@ -78,7 +82,7 @@ impl Config {
             _ => bail!("unknown profile: {}", self.profile),
         }
     }
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, cloud: bool) -> Result<()> {
         self.profile()?;
         validate_ctx(self.num_ctx)?;
         validate_history(self.history_bytes)?;
@@ -87,12 +91,19 @@ impl Config {
             "turn budget out of range"
         );
         if let Some(model) = &self.model {
-            validate_model(model)?;
+            validate_model_access(model, cloud)?;
         }
         Ok(())
     }
-    fn provider(&self) -> Result<Ollama> {
-        Ok(Ollama::new(&self.endpoint, self.timeout_secs, self.retries)?.with_mode(self.tool_mode))
+    fn provider(&self, cloud: bool) -> Result<Ollama> {
+        Ok(Ollama::connect(
+            self.backend,
+            &self.endpoint,
+            self.timeout_secs,
+            self.retries,
+            cloud,
+        )?
+        .with_mode(self.tool_mode))
     }
 }
 #[derive(Clone, Debug)]
@@ -100,14 +111,14 @@ struct Installed {
     name: String,
     bytes: Option<u64>,
 }
-fn installed(value: Value) -> Result<Vec<Installed>> {
+fn installed(value: Value, cloud: bool) -> Result<Vec<Installed>> {
     let array = value["models"]
         .as_array()
         .context("Ollama /api/tags did not contain a model list")?;
     let mut found = Vec::new();
     for m in array {
         if let Some(name) = m["name"].as_str().or_else(|| m["model"].as_str())
-            && validate_model(name).is_ok()
+            && validate_model_access(name, cloud).is_ok()
         {
             found.push(Installed {
                 name: name.into(),
@@ -134,7 +145,11 @@ fn safe(s: &str) -> String {
 fn help() {
     println!(
         r#"Commands
-  /models              List installed Ollama models
+  /models              List models and select by number
+  /cloud <on|off>      Authorize cloud inference for this launch
+  /provider <ollama|openai URL>  Switch API backend (cloud requires opt-in)
+  /auto <on|off>       Enable trusted coding writes and fixed build/test tasks
+  /turns <number>     Set unattended model-turn budget
   /model [name|number] Choose a model; saved for next launch
   /add <name:tag>      Pull a model using Ollama, after confirmation
   /tools               Show active tools and compatibility protocol
@@ -162,6 +177,8 @@ struct Chat {
     models: Vec<Installed>,
     active: Option<(Store, Session)>,
     allow_write: bool,
+    allow_tasks: bool,
+    cloud: bool,
     selecting: bool,
 }
 impl Chat {
@@ -169,17 +186,17 @@ impl Chat {
         self.cfg.model.as_deref()
     }
     fn refresh(&mut self) -> Result<()> {
-        self.models = installed(self.provider.models()?)?;
+        self.models = installed(self.provider.models()?, self.cloud)?;
         Ok(())
     }
     fn list(&self) {
         if self.models.is_empty() {
             println!(
-                "No installed local model was returned. Use /add <name:tag> after checking the tag, or /models to refresh."
+                "No models returned. Use /model <name> for a cloud model or /add <name:tag> for Ollama."
             );
             return;
         }
-        println!("Installed models:");
+        println!("Available models:");
         for (i, m) in self.models.iter().enumerate() {
             let selected = if self.model() == Some(m.name.as_str()) {
                 " *"
@@ -208,10 +225,17 @@ impl Chat {
                         .find(|m| m.name.eq_ignore_ascii_case(&format!("{choice}:latest")))
                 })
         };
-        let name = entry
-            .context("model not found in installed list; use /models or /add")?
-            .name
-            .clone();
+        let name = if let Some(entry) = entry {
+            entry.name.clone()
+        } else if self.cloud
+            && (is_cloud_model(choice) || self.cfg.backend == Backend::Openai)
+            && choice.parse::<usize>().is_err()
+        {
+            validate_model_access(choice, true)?;
+            choice.to_owned()
+        } else {
+            bail!("model not found in installed list; use /models or /add")
+        };
         if self.model() != Some(name.as_str()) {
             self.active = None;
             self.cfg.model = Some(name.clone());
@@ -235,13 +259,14 @@ impl Chat {
     }
     fn save_settings(&mut self) -> Result<()> {
         self.cfg.save(&self.base)?;
-        self.provider = self.cfg.provider()?;
+        self.provider = self.cfg.provider(self.cloud)?;
         Ok(())
     }
     fn settings(&self) -> Result<Settings> {
         Ok(Settings {
             model: self.model().context("select a model first")?.to_string(),
             endpoint: self.cfg.endpoint.clone(),
+            backend: self.cfg.backend,
             workspace: self.workspace.clone(),
             profile: self.cfg.profile.clone(),
             num_ctx: self.cfg.num_ctx,
@@ -251,6 +276,8 @@ impl Chat {
             tools_enabled: self.cfg.tools_enabled,
             tool_mode: self.cfg.tool_mode,
             allow_write: self.allow_write,
+            allow_tasks: self.allow_tasks,
+            cloud_authorized: self.cloud,
         })
     }
     fn describe(&self) {
@@ -275,6 +302,17 @@ impl Chat {
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "Ollama default".into())
         );
+        println!(
+            "Backend: {:?} | Cloud permission: {} | Coding auto: {} | Turn budget: {}",
+            self.cfg.backend,
+            if self.cloud {
+                "ON (data may leave this machine)"
+            } else {
+                "OFF"
+            },
+            self.allow_tasks,
+            self.cfg.max_turns
+        );
         if let Some((_, s)) = &self.active {
             println!("Session: {} ({:?})\n", s.id, s.status);
         }
@@ -296,7 +334,12 @@ impl Chat {
             store.event("user_continued", json!({"message_count":s.messages.len()}))?;
         } else {
             let cfg = self.settings()?;
-            let system = system_prompt(self.cfg.profile()?, cfg.tools_enabled, cfg.allow_write);
+            let system = system_prompt(
+                self.cfg.profile()?,
+                cfg.tools_enabled,
+                cfg.allow_write,
+                cfg.allow_tasks,
+            );
             let pair = Store::create(&self.base, cfg, system, prompt)?;
             println!("Session: {}", pair.1.id);
             self.active = Some(pair);
@@ -345,11 +388,27 @@ impl Chat {
                 let cfg = &pair.1.settings;
                 check_state_outside_workspace(&self.base, &cfg.workspace)?;
                 Workspace::new(&cfg.workspace, false)?;
-                let provider = Ollama::new(&cfg.endpoint, cfg.timeout_secs, cfg.retries)?
-                    .with_mode(cfg.tool_mode);
+                validate_model_access(&cfg.model, self.cloud)?;
+                ensure!(
+                    !cfg.cloud_authorized || self.cloud,
+                    "use /cloud on before reopening this cloud session"
+                );
+                ensure!(
+                    !cfg.allow_tasks || (self.allow_tasks && self.workspace == cfg.workspace),
+                    "select the saved workspace and use /auto on before reopening a coding-auto session"
+                );
+                let provider = Ollama::connect(
+                    cfg.backend,
+                    &cfg.endpoint,
+                    cfg.timeout_secs,
+                    cfg.retries,
+                    self.cloud,
+                )?
+                .with_mode(cfg.tool_mode);
                 self.workspace = cfg.workspace.clone();
                 self.cfg.model = Some(cfg.model.clone());
                 self.cfg.endpoint = cfg.endpoint.clone();
+                self.cfg.backend = cfg.backend;
                 self.cfg.profile = cfg.profile.clone();
                 self.cfg.num_ctx = cfg.num_ctx;
                 self.cfg.timeout_secs = cfg.timeout_secs;
@@ -358,6 +417,7 @@ impl Chat {
                 self.cfg.tool_mode = cfg.tool_mode;
                 self.cfg.tools_enabled = cfg.tools_enabled;
                 self.allow_write = cfg.allow_write && cfg.profile == "coding";
+                self.allow_tasks = cfg.allow_tasks && self.allow_write;
                 self.provider = provider;
                 self.active = Some(pair);
                 self.selecting = false;
@@ -400,9 +460,15 @@ impl Chat {
             "/models" => {
                 self.refresh()?;
                 self.list();
+                self.selecting = true;
             }
             "/model" => {
-                self.refresh()?;
+                if arg.is_empty()
+                    || arg.parse::<usize>().is_ok()
+                    || !(self.cloud && (is_cloud_model(arg) || self.cfg.backend == Backend::Openai))
+                {
+                    self.refresh()?;
+                }
                 if arg.is_empty() {
                     self.list();
                     self.selecting = true;
@@ -412,7 +478,11 @@ impl Chat {
             }
             "/add" => {
                 ensure!(!arg.is_empty(), "usage: /add <name:tag>");
-                validate_model(arg)?;
+                validate_model_access(arg, self.cloud)?;
+                if self.cfg.backend == Backend::Openai || is_cloud_model(arg) {
+                    self.select(arg)?;
+                    return Ok(true);
+                }
                 self.refresh()?;
                 if self.models.iter().any(|m| {
                     m.name.eq_ignore_ascii_case(arg)
@@ -452,7 +522,11 @@ impl Chat {
                         "Protocol: {}",
                         self.provider.protocol(self.model().unwrap_or(""))
                     );
-                    for d in definitions(self.allow_write) {
+                    let mut defs = definitions(self.allow_write);
+                    if self.allow_tasks {
+                        defs.push(bianka::tasks::definition());
+                    }
+                    for d in defs {
                         println!(
                             "  {} — {}",
                             d["function"]["name"].as_str().unwrap_or(""),
@@ -479,6 +553,7 @@ impl Chat {
                     self.cfg.tools_enabled = enabled;
                     if !enabled {
                         self.allow_write = false;
+                        self.allow_tasks = false;
                     }
                     self.save_settings()?;
                     self.new_session();
@@ -492,7 +567,10 @@ impl Chat {
                     let workspace = Workspace::new(p, false)?;
                     check_state_outside_workspace(&self.base, workspace.root())?;
                     self.workspace = workspace.root().to_path_buf();
+                    self.cfg.last_workspace = Some(self.workspace.clone());
+                    self.cfg.save(&self.base)?;
                     self.allow_write = false;
+                    self.allow_tasks = false;
                     self.new_session();
                     println!("Workspace: {}", safe(&self.workspace.to_string_lossy()));
                 }
@@ -507,6 +585,7 @@ impl Chat {
                     );
                     self.cfg.profile = arg.into();
                     self.allow_write = false;
+                    self.allow_tasks = false;
                     self.cfg.save(&self.base)?;
                     self.new_session();
                 }
@@ -523,10 +602,91 @@ impl Chat {
                             "Writes enabled for this workspace until reset; existing files require matching SHA-256."
                         );
                     }
-                    "off" => self.allow_write = false,
+                    "off" => {
+                        self.allow_write = false;
+                        self.allow_tasks = false;
+                    }
                     _ => bail!("usage: /write on|off"),
                 };
                 self.new_session();
+            }
+            "/cloud" => {
+                match arg {
+                    "on" => {
+                        self.cloud = true;
+                        println!(
+                            "Cloud enabled for this launch. Prompts and tool results may leave your computer. Use only authorized data."
+                        );
+                    }
+                    "off" => {
+                        self.cloud = false;
+                        if self.cfg.backend == Backend::Openai {
+                            self.cfg.backend = Backend::Ollama;
+                            self.cfg.endpoint = "http://127.0.0.1:11434".into();
+                            self.cfg.model = None;
+                        }
+                        if self.model().is_some_and(is_cloud_model) {
+                            self.cfg.model = None;
+                        }
+                    }
+                    _ => bail!("usage: /cloud on|off"),
+                }
+                self.save_settings()?;
+                self.new_session();
+                self.models.clear();
+                self.selecting = self.model().is_none();
+            }
+            "/provider" => {
+                let mut next = self.cfg.clone();
+                if arg == "ollama" {
+                    next.backend = Backend::Ollama;
+                    next.endpoint = "http://127.0.0.1:11434".into();
+                } else if let Some(url) = arg.strip_prefix("openai ") {
+                    next.backend = Backend::Openai;
+                    next.endpoint = url.trim().into();
+                } else {
+                    bail!("usage: /provider ollama | /provider openai https://host/v1");
+                }
+                let provider = next.provider(self.cloud)?;
+                next.model = None;
+                next.save(&self.base)?;
+                self.cfg = next;
+                self.provider = provider;
+                self.new_session();
+                self.models.clear();
+                self.selecting = true;
+                println!(
+                    "Backend: {:?}. Use /models or /model <exact name>.",
+                    self.cfg.backend
+                );
+            }
+            "/auto" => {
+                match arg {
+                    "on" => {
+                        ensure!(
+                            self.cfg.profile == "coding" && self.cfg.tools_enabled,
+                            "use /profile coding before enabling auto; DFIR remains read-only"
+                        );
+                        self.allow_write = true;
+                        self.allow_tasks = true;
+                        self.cfg.max_turns = self.cfg.max_turns.max(100);
+                        println!(
+                            "Auto enabled for this trusted coding workspace. Fixed tasks and edits require no prompts. Project builds may execute local code; not an OS sandbox."
+                        );
+                    }
+                    "off" => {
+                        self.allow_write = false;
+                        self.allow_tasks = false;
+                    }
+                    _ => bail!("usage: /auto on|off"),
+                }
+                self.new_session();
+            }
+            "/turns" => {
+                let n: u32 = arg.parse().context("usage: /turns <1..1000>")?;
+                ensure!((1..=1000).contains(&n), "turn budget must be 1..1000");
+                self.cfg.max_turns = n;
+                self.cfg.save(&self.base)?;
             }
             "/context" => {
                 if arg.is_empty() {
@@ -591,13 +751,31 @@ pub fn start(
     model: Option<String>,
     workspace: Option<PathBuf>,
     endpoint: Option<String>,
+    backend: Option<Backend>,
+    cloud: bool,
+    auto: bool,
 ) -> Result<i32> {
     let state = state.map_or_else(home_state, Ok)?;
+    let explicit_workspace = workspace.is_some();
     let mut root = Workspace::new(&workspace.map_or_else(std::env::current_dir, Ok)?, false)?
         .root()
         .to_path_buf();
     let stdin = io::stdin();
     let mut input = stdin.lock();
+    // When launched from the home directory, reuse the last explicitly selected safe workspace.
+    if !explicit_workspace
+        && check_state_outside_workspace(&state, &root).is_err()
+        && let Ok(saved) = Config::load(&state)
+        && let Some(path) = saved.last_workspace
+        && let Ok(w) = Workspace::new(&path, false)
+        && check_state_outside_workspace(&state, w.root()).is_ok()
+    {
+        root = w.root().to_path_buf();
+        println!(
+            "Using previous workspace: {}",
+            safe(&root.to_string_lossy())
+        );
+    }
     // Do not write state under evidence; the user can choose a narrower scope.
     while check_state_outside_workspace(&state, &root).is_err() {
         println!(
@@ -614,15 +792,52 @@ pub fn start(
     }
     let base = session::init_base(&state)?;
     let mut cfg = Config::load(&base)?;
+    cfg.last_workspace = Some(root.clone());
+    if let Some(backend) = backend {
+        if backend != cfg.backend {
+            cfg.model = None;
+            cfg.endpoint = "http://127.0.0.1:11434".into();
+        }
+        cfg.backend = backend;
+    }
     if let Some(endpoint) = endpoint {
         cfg.endpoint = endpoint;
     }
+    if !cloud
+        && (cfg.backend == Backend::Openai || cfg.model.as_deref().is_some_and(is_cloud_model))
+    {
+        ensure!(
+            backend != Some(Backend::Openai),
+            "explicit OpenAI-compatible provider requires --cloud"
+        );
+        println!(
+            "Cloud selection inactive; using local Ollama. Re-select a cloud provider with --cloud when needed."
+        );
+        cfg.backend = Backend::Ollama;
+        cfg.endpoint = "http://127.0.0.1:11434".into();
+        cfg.model = None;
+    }
     if let Some(model) = model {
-        validate_model(&model)?;
+        validate_model_access(&model, cloud)?;
         cfg.model = Some(model);
     }
-    cfg.validate()?;
-    let provider = cfg.provider()?;
+    if auto {
+        cfg.profile = "coding".into();
+        cfg.tools_enabled = true;
+        cfg.max_turns = cfg.max_turns.max(100);
+    }
+    if cloud {
+        println!(
+            "Cloud permission ON. Prompts and tool results may leave this computer. Use only authorized data."
+        );
+    }
+    if auto {
+        println!(
+            "Coding auto ON for trusted workspace. Fixed tasks and edits run without per-call approval; not an OS sandbox."
+        );
+    }
+    cfg.validate(cloud)?;
+    let provider = cfg.provider(cloud)?;
     let mut chat = Chat {
         base,
         workspace: root,
@@ -630,7 +845,9 @@ pub fn start(
         provider,
         models: vec![],
         active: None,
-        allow_write: false,
+        allow_write: auto,
+        allow_tasks: auto,
+        cloud,
         selecting: false,
     };
     println!(
@@ -638,7 +855,17 @@ pub fn start(
         env!("CARGO_PKG_VERSION")
     );
     // Startup should remain usable when the server is offline; /models retries.
-    match chat.refresh() {
+    match if chat.cloud
+        && chat
+            .cfg
+            .model
+            .as_deref()
+            .is_some_and(|m| is_cloud_model(m) || chat.cfg.backend == Backend::Openai)
+    {
+        Ok(())
+    } else {
+        chat.refresh()
+    } {
         Ok(()) => {
             if let Some(selected) = chat.cfg.model.clone() {
                 if chat.select(&selected).is_err() {
@@ -654,7 +881,7 @@ pub fn start(
         }
         Err(e) => {
             eprintln!(
-                "Ollama unavailable: {}. Start Ollama and use /models.",
+                "Provider model list unavailable: {}. Use /models to retry or /model <exact name> for an explicitly enabled cloud model.",
                 safe(&format!("{e:#}"))
             );
             chat.selecting = chat.cfg.model.is_none();

@@ -123,7 +123,15 @@ fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace) ->
             )?;
             eprintln!("[tool] {}", console_text(&call.name));
             if session.settings.tools_enabled {
-                workspace.execute(&call.name, &call.arguments)
+                if call.name == "run_task"
+                    && session.settings.allow_tasks
+                    && session.settings.allow_write
+                    && session.settings.profile == "coding"
+                {
+                    crate::tasks::execute(workspace.root(), &call.arguments)
+                } else {
+                    workspace.execute(&call.name, &call.arguments)
+                }
             } else {
                 json!({"ok":false,"error":"tool execution is disabled for this session"})
             }
@@ -173,11 +181,18 @@ pub fn run<P: Provider>(
         workspace.root() == session.settings.workspace,
         "workspace canonical path changed; refusing to run"
     );
-    let tool_defs = if session.settings.tools_enabled {
+    let mut tool_defs = if session.settings.tools_enabled {
         definitions(session.settings.allow_write && session.settings.profile == "coding")
     } else {
         vec![]
     };
+    if session.settings.tools_enabled
+        && session.settings.allow_tasks
+        && session.settings.allow_write
+        && session.settings.profile == "coding"
+    {
+        tool_defs.push(crate::tasks::definition());
+    }
     session.status = Status::Running;
     session.pause_reason = None;
     store.save(session)?;

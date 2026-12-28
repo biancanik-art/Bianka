@@ -33,6 +33,7 @@ fn settings(workspace: &Path) -> Settings {
     Settings {
         model: "mock".into(),
         endpoint: "http://127.0.0.1:11434".into(),
+        backend: Default::default(),
         workspace: workspace.canonicalize().unwrap(),
         profile: "dfir".into(),
         num_ctx: None,
@@ -42,6 +43,8 @@ fn settings(workspace: &Path) -> Settings {
         tools_enabled: true,
         tool_mode: Default::default(),
         allow_write: false,
+        allow_tasks: false,
+        cloud_authorized: false,
     }
 }
 fn tool_message() -> Value {

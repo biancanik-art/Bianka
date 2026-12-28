@@ -374,3 +374,200 @@ fn unrelated_http_400_is_not_retried_as_tool_compatibility() {
     handle.join().unwrap();
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn cloud_ollama_requires_opt_in_and_does_not_need_download() {
+    let (endpoint, requests, handle) = server(vec![(
+        200,
+        json!({"done":true,"message":{"role":"assistant","content":"cloud mock"}}),
+    )]);
+    let p = Ollama::new(&endpoint, 5, 0).unwrap();
+    let messages = [json!({"role":"user","content":"hello"})];
+    assert!(p.chat("gemma4:cloud", &messages, &[], None).is_err());
+    let p = p.with_cloud(true);
+    assert_eq!(
+        p.chat("gemma4:cloud", &messages, &[], None).unwrap()["message"]["content"],
+        "cloud mock"
+    );
+    handle.join().unwrap();
+    assert_eq!(requests.lock().unwrap()[0].1["model"], "gemma4:cloud");
+}
+
+#[test]
+fn openai_cli_round_trip_tool_call_id_and_cloud_opt_in() {
+    let t = tempdir().unwrap();
+    let workspace = t.path().join("evidence");
+    let state = t.path().join("state");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(workspace.join("a.log"), "observed\n").unwrap();
+    let call = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_test_1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"a.log\"}"}}]}}],"usage":{"prompt_tokens":12,"completion_tokens":4}});
+    let finish = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Observed a.log."}}],"usage":{"prompt_tokens":20,"completion_tokens":4}});
+    let (endpoint, requests, handle) = server(vec![(200, call), (200, finish)]);
+    let endpoint = format!("{endpoint}/v1");
+    let args = [
+        "--state-dir",
+        state.to_str().unwrap(),
+        "run",
+        "--backend",
+        "openai",
+        "--endpoint",
+        &endpoint,
+        "--workspace",
+        workspace.to_str().unwrap(),
+        "--model",
+        "fixture",
+        "--prompt",
+        "Read a.log",
+        "--retries",
+        "0",
+    ];
+    let denied = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert!(!state.exists());
+    let output = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .args(args)
+        .arg("--cloud")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Observed a.log."));
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert!(r[0].0.starts_with("POST /v1/chat/completions"));
+    let messages = r[1].1["messages"].as_array().unwrap();
+    assert_eq!(messages.last().unwrap()["tool_call_id"], "call_test_1");
+    assert_eq!(
+        messages[messages.len() - 2]["tool_calls"][0]["function"]["arguments"],
+        "{\"path\":\"a.log\"}"
+    );
+    assert!(
+        messages.last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("observed")
+    );
+}
+
+#[test]
+fn auto_registers_tasks_and_edits_without_confirmation_and_rejects_unknown_task() {
+    let t = tempdir().unwrap();
+    let workspace = t.path().join("code");
+    let state = t.path().join("state");
+    fs::create_dir(&workspace).unwrap();
+    let calls = json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"write_file","arguments":{"path":"note.txt","content":"test file"}}},{"function":{"name":"run_task","arguments":{"task":"arbitrary-shell"}}}]}});
+    let answer = json!({"done":true,"message":{"role":"assistant","content":"Done."}});
+    let (endpoint, requests, handle) = server(vec![(200, calls), (200, answer)]);
+    let output = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .args([
+            "--state-dir",
+            state.to_str().unwrap(),
+            "run",
+            "--profile",
+            "coding",
+            "--auto",
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--endpoint",
+            &endpoint,
+            "--model",
+            "fixture",
+            "--prompt",
+            "Write the note.",
+            "--retries",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(workspace.join("note.txt")).unwrap(),
+        "test file"
+    );
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert!(
+        r[0].1["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["function"]["name"] == "run_task")
+    );
+    assert!(
+        r[1].1["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("not allowlisted")
+    );
+}
+
+#[test]
+fn models_number_selection_switches_even_after_previous_model_selected() {
+    use std::process::Stdio;
+    let t = tempdir().unwrap();
+    let workspace = t.path().join("work");
+    let state = t.path().join("state");
+    fs::create_dir(&workspace).unwrap();
+    let tags = json!({"models":[{"name":"a:latest"},{"name":"b:latest"}]});
+    let reply = json!({"done":true,"message":{"role":"assistant","content":"second model active"}});
+    let (endpoint, requests, handle) = server(vec![(200, tags.clone()), (200, tags), (200, reply)]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .args([
+            "--state-dir",
+            state.to_str().unwrap(),
+            "--workspace",
+            workspace.to_str().unwrap(),
+            "--endpoint",
+            &endpoint,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"1\n/models\n2\nhello\n/exit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("second model active"));
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert_eq!(r[2].1["model"], "b:latest");
+    assert_eq!(
+        r[2].1["messages"].as_array().unwrap().last().unwrap()["content"],
+        "hello"
+    );
+}
+
+#[test]
+fn fixed_git_task_runs_on_synthetic_workspace() {
+    let t = tempdir().unwrap();
+    let init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(t.path())
+        .output();
+    // Git is installed on the development machine and GitHub-hosted CI; portable tests may run without it.
+    let Ok(init) = init else {
+        return;
+    };
+    assert!(init.status.success());
+    fs::write(t.path().join("synthetic.txt"), "fixture").unwrap();
+    let root = t.path().canonicalize().unwrap();
+    let result = bianka::tasks::execute(&root, &json!({"task":"git_status"}));
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result["stdout"].as_str().unwrap().contains("synthetic.txt"));
+}
