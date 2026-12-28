@@ -416,7 +416,15 @@ fn real_main(cli: Cli) -> Result<i32> {
                 serde_json::from_str(&args).context("--args must contain a JSON object")?;
             ensure!(parsed.is_object(), "--args must contain a JSON object");
             let workspace = Workspace::new(&workspace, false)?;
-            let value = workspace.execute(&name, &parsed);
+            let value = if name == "build_timeline" {
+                let state = cli.state_dir.map_or_else(home_state, Ok)?;
+                check_state_outside_workspace(&state, workspace.root())?;
+                let base = session::init_base(&state)?;
+                check_state_outside_workspace(&base, workspace.root())?;
+                workspace.execute_with_output(&name, &parsed, Some(&base))
+            } else {
+                workspace.execute(&name, &parsed)
+            };
             println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(if value["ok"] == true { 0 } else { 2 })
         }

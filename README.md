@@ -1,4 +1,4 @@
-# Bianka 0.3.2
+# Bianka 0.4.0
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -115,7 +115,7 @@ Other themes: `winter`, `summer`, `autumn`. `/art` shows the current theme and c
 Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
 
 ```text
-Bianka 0.3.2  |  local model workspace
+Bianka 0.4.0  |  local model workspace
 Installed models:
     1. your-local-model:tag
 model > 1
@@ -187,7 +187,38 @@ API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/
 
 Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
 
-DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell or MCP tool in this version. The fixed coding tasks are the first controlled subprocess capability. MCP, additional command policies, forensic parsers, timelines, streaming and agent orchestration remain future work.
+DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell or MCP tool in this version. The fixed coding tasks are the first controlled subprocess capability. MCP, additional command policies, streaming and agent orchestration remain future work.
+
+## Offline DFIR artifact tools
+
+Start Bianka in the evidence directory, select a local model and enter `/profile dfir`. The seven additional tools are registered automatically; use `/tools` to see them. They parse locally in Rust rather than asking the model to invent or reproduce parser code.
+
+| Tool | Scope |
+|---|---|
+| `parse_evtx` | Offline Windows EVTX records, record ID, UTC record-header time and structured event fields with checksum validation ([evtx](https://crates.io/crates/evtx)). |
+| `parse_registry` | Offline registry hive keys/values, last-write time, key/value offsets; optional explicitly supplied LOG1/LOG2 and deleted-key recovery ([notatin](https://crates.io/crates/notatin)). |
+| `parse_mft` | Extracted NTFS FILE records, update sequence validation, SI/FN MACB timestamps, filenames and parent references, allocation flags and data-stream metadata. |
+| `parse_usn` | Extracted USN journal V2/V3/V4 records, references/IDs, reasons, timestamps for V2/V3 and extents for V4. |
+| `parse_log` | CSV, JSONL/NDJSON, text and gzip logs, structured or explicitly recognized timestamps. |
+| `normalize_timestamp` | RFC3339/ISO-style, FILETIME, explicitly specified Unix units, syslog with explicit year and offset; no guessed zone. |
+| `build_timeline` | Recursive discovery or explicit source list, literal IOC and inclusive UTC time filters, external merge-sort, CSV/JSONL output, undated JSONL and coverage manifest with SHA-256. |
+
+Examples of prompts, after selecting the evidence workspace:
+
+- "Parse the EVTX files and search for failed logons. Cite original record IDs and coverage."
+- "Build a master UTC timeline of the extracted artifacts. Preserve undated records separately, give the output paths and report all parsing gaps."
+
+For repeatable non-model operation, call the same tools with structured arguments, e.g.:
+
+```bash
+bianka tool --workspace /cases/contoso parse_evtx --args '{"source":{"path":"Security.evtx"},"limit":20}'
+bianka tool --workspace /cases/contoso parse_mft --args '{"source":{"path":"$MFT","record_size":1024},"limit":20}'
+bianka tool --workspace /cases/contoso build_timeline --args '{"sources":[{"path":"."}],"from":"2026-11-22T17:15:00Z","to":"2026-11-22T17:20:00Z"}'
+```
+
+All input paths are workspace-relative. Previews default to 40 returned rows and 100,000 scanned records; page with `start_event`, raise `max_scan_records` (maximum 20 million), or export a timeline. Timeline outputs are saved only in a unique directory outside the evidence workspace, under the private harness state directory (under the session for interactive calls). Open `coverage.json` before using the exported counts. `timeline.jsonl` is the authoritative structured export; `timeline.csv` is spreadsheet-friendly, with formula-like strings escaped. `undated.jsonl` preserves matching rows whose timestamps cannot be established even when a time window is selected. Export does not modify inputs.
+
+Limits: recognized-name discovery is not forensic acquisition. Unsupported names, duplicate inputs, skipped links, malformed records, truncation and caps affect coverage. Explicitly specify source format for unfamiliar names; supply `timestamp_field`, `timestamp_format`, `utc_offset` and `year` where needed. No timezone/DST or missing year guessing. Registry hives plus logs and CSV inputs are bounded to 256 MiB (CSV decompressed limit also 256 MiB); other sources to 8 GiB, text records 64 KiB, details 32 KiB before preview truncation. Large timelines need free disk space. These limits can make coverage incomplete. Use extracted artifacts, not mounted raw devices or whole disk images. No NTFS attribute-list resolution, full path reconstruction, data recovery or $LogFile parser; V4 USN lacks a timestamp/filename. Registry recovery is library-assisted, not guaranteed complete. No direct XLSX export. No positive real-world evidence validation or Windows/macOS execution test has been done in this environment.
 
 ## Scripted CLI (optional)
 
@@ -214,7 +245,7 @@ Per-session `session.json` contains exact canonical messages and tool results, p
 
 By default the HTTP client connects only to explicit loopback Ollama origins (`http://127.0.0.1` or `http://[::1]`) and rejects obvious cloud-model tags. With explicit cloud authorization it permits cloud tags and HTTPS OpenAI-compatible endpoints. Proxies and redirects remain disabled. The local Ollama process can still have downstream connectivity; for sensitive investigations use an installed local model, disable cloud features by your own Ollama configuration if appropriate (see <https://docs.ollama.com/faq>), and enforce OS-level egress restrictions. Bianka does not modify the server. `/add` is a user-initiated network/download operation, not a model tool. No file contents or chat prompts are included in pull requests.
 
-Timeouts, heartbeat and retries help recover API failures. No history is silently removed by Bianka; the history byte guard pauses an oversized session. Ollama can still enforce/truncate its own context limit. The current CLI uses complete responses, not token streaming. Bianka does not validate the truth of a model's conclusions; independent forensic verification is required. No timestamp parsing, timezone inference, EVTX or format-aware timeline parser has been added yet.
+Timeouts, heartbeat and retries help recover API failures. No history is silently removed by Bianka; the history byte guard pauses an oversized session. Ollama can still enforce/truncate its own context limit. The current CLI uses complete responses, not token streaming. Bianka does not validate the truth of a model's conclusions; independent forensic verification is required.
 
 ## Verification
 

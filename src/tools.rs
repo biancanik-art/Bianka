@@ -144,7 +144,7 @@ fn windows_component_safe(s: &str) -> bool {
         "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
     ) && !numbered_device
 }
-fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link_or_reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -191,7 +191,7 @@ impl Workspace {
         &self.root
     }
 
-    fn relative(&self, path: &Path) -> String {
+    pub(crate) fn relative(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)
             .to_string_lossy()
@@ -201,7 +201,7 @@ impl Workspace {
     // Refuse absolute paths, parent traversal and symlinks. Canonicalization also
     // verifies containment for existing targets. This is not an OS sandbox and
     // assumes no concurrent hostile mutation of the workspace.
-    fn resolve(&self, path: &str, allow_missing_leaf: bool) -> Result<PathBuf> {
+    pub(crate) fn resolve(&self, path: &str, allow_missing_leaf: bool) -> Result<PathBuf> {
         ensure!(
             !path.is_empty() && path.len() <= 4096,
             "invalid path length"
@@ -243,7 +243,7 @@ impl Workspace {
         Ok(current)
     }
 
-    fn regular(&self, path: &str) -> Result<PathBuf> {
+    pub(crate) fn regular(&self, path: &str) -> Result<PathBuf> {
         let resolved = self.resolve(path, false)?;
         ensure!(
             fs::symlink_metadata(&resolved)?.is_file(),
@@ -253,11 +253,22 @@ impl Workspace {
     }
 
     pub fn execute(&self, name: &str, arguments: &Value) -> Value {
+        self.execute_with_output(name, arguments, None)
+    }
+    pub fn execute_with_output(
+        &self,
+        name: &str,
+        arguments: &Value,
+        output: Option<&Path>,
+    ) -> Value {
         let result = match name {
             "list_files" => args(arguments).and_then(|a| self.list(a)),
             "read_file" => args(arguments).and_then(|a| self.read(a)),
             "search_text" => args(arguments).and_then(|a| self.search(a)),
             "sha256_file" => args::<PathArgs>(arguments).and_then(|a| self.hash(a)),
+            other if crate::dfir::handles(other) => {
+                crate::dfir::execute(self, other, arguments, output)
+            }
             "write_file" if self.allow_write => args(arguments).and_then(|a| self.write(a)),
             "write_file" => Err(anyhow::anyhow!("workspace writes are disabled")),
             _ => Err(anyhow::anyhow!("unknown tool: {name}")),

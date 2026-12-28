@@ -670,6 +670,9 @@ impl Chat {
                         self.provider.protocol(self.model().unwrap_or(""))
                     );
                     let mut defs = definitions(self.allow_write);
+                    if self.cfg.profile == "dfir" {
+                        defs.extend(bianka::dfir::definitions());
+                    }
                     if self.allow_tasks {
                         defs.push(bianka::tasks::definition());
                     }

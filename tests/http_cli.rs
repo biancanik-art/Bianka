@@ -146,7 +146,13 @@ fn actual_cli_native_http_tool_round_trip_and_continue() {
     assert!(r[0].0.starts_with("POST /api/chat "));
     assert_eq!(r[0].1["stream"], false);
     assert_eq!(r[0].1["options"]["num_ctx"], 163840);
-    assert_eq!(r[0].1["tools"].as_array().unwrap().len(), 4);
+    assert!(
+        r[0].1["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["function"]["name"] == "parse_evtx")
+    );
     let msg = r[1].1["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(msg["tool_name"], "read_file");
     let value: Value = serde_json::from_str(msg["content"].as_str().unwrap()).unwrap();

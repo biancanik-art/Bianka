@@ -130,7 +130,7 @@ fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace) ->
                 {
                     crate::tasks::execute(workspace.root(), &call.arguments)
                 } else {
-                    workspace.execute(&call.name, &call.arguments)
+                    workspace.execute_with_output(&call.name, &call.arguments, Some(&store.path))
                 }
             } else {
                 json!({"ok":false,"error":"tool execution is disabled for this session"})
@@ -192,6 +192,9 @@ pub fn run<P: Provider>(
         && session.settings.profile == "coding"
     {
         tool_defs.push(crate::tasks::definition());
+    }
+    if session.settings.tools_enabled && session.settings.profile == "dfir" {
+        tool_defs.extend(crate::dfir::definitions());
     }
     session.status = Status::Running;
     session.pause_reason = None;
