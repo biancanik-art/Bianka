@@ -34,3 +34,9 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 - Formatting, Clippy with warnings denied, all-target tests and release build passed; **44 passed, 0 failed**. Release executable reports `bianka 0.4.1`.
 - Unit test checks RGB fuchsia and bright-magenta fallback frames, including a foreground reset on every line and plain output for unrecognized layouts.
 - Linux pseudo-terminal exercise with mock HTTP inference verified two fuchsia frames (at 3 and 10 seconds), ten resets, cursor cleanup, uncolored subsequent answer, and no UI strings in the provider request or session checkpoint. Actual Windows rendering remains untested.
+
+## v0.4.2 Windows console color detection
+
+- Formatting, Clippy, all-target Linux tests (**45 passed, 0 failed**) and Linux release build passed. Release executable reports `bianka 0.4.2`.
+- The verbatim artwork module, including the new Windows-only console API implementation, passed Windows-target Clippy (`x86_64-pc-windows-gnu`, warnings denied) in an isolated temporary Rust crate with its production dependencies. Full-project Windows cross-check could not finish because the environment lacks the MinGW C compiler required by native dependencies. Actual Windows rendering remains to be verified on a real Windows console.
+- Directly probes the Windows standard error console handle, enables VT output flags when supported and restores the original mode. On legacy consoles without VT, uses temporary native bright-magenta foreground attributes. Tests verify layout/color selection independently of cursor redraw. No changes to the Ollama provider, session or DFIR data.

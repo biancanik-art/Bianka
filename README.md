@@ -1,4 +1,4 @@
-# Bianka 0.4.1
+# Bianka 0.4.2
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -93,7 +93,7 @@ Reasoning controls are model-dependent. Bianka queries Ollama `/api/show` only f
 
 ## Waiting-time ASCII art
 
-Bianka displays small, original ASCII art during longer model requests in an interactive terminal. The first frame appears after three seconds; supported ANSI terminals show the drawing and waiting indicator in fuchsia (RGB #FF00FF on recognized truecolor terminals, bright magenta otherwise), rotate the drawing approximately every seven seconds and clear it before the reply. Foreground color resets after every line. Set the NO_COLOR environment variable to disable color. Unknown or narrow terminals print one static drawing and retain the standard wait messages. Redirected streams, scripted mode, model listing and downloads keep their regular plain-text progress. The artwork is UI only: it is never sent to the model, persisted in a session, or included in evidence journals.
+Bianka displays small, original ASCII art during longer model requests in an interactive terminal. The first frame appears after three seconds; supported ANSI terminals show the drawing and waiting indicator in fuchsia (RGB #FF00FF on recognized truecolor terminals, bright magenta otherwise), rotate the drawing approximately every seven seconds and clear it before the reply. Foreground color resets after every line. Set the NO_COLOR environment variable to disable color. Windows console hosts (including classic PowerShell) detect and enable virtual-terminal processing directly, then restore the original console mode. If the Windows console rejects ANSI, Bianka uses the native console bright-magenta palette for the static drawing and waiting status and restores the original attributes. Unknown or narrow terminals print one static drawing; narrow ANSI terminals still use color. Redirected streams, scripted mode, model listing and downloads keep their regular plain-text progress. The artwork is UI only: it is never sent to the model, persisted in a session, or included in evidence journals.
 
 ```text
 /art auto       Seasonal mix (default; local computer calendar)
@@ -115,7 +115,7 @@ Other themes: `winter`, `summer`, `autumn`. `/art` shows the current theme and c
 Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
 
 ```text
-Bianka 0.4.1  |  local model workspace
+Bianka 0.4.2  |  local model workspace
 Installed models:
     1. your-local-model:tag
 model > 1

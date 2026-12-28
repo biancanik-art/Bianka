@@ -452,35 +452,17 @@ enum Layout {
     InPlace,
     None,
 }
-fn layout(mode: ArtMode, inference: bool) -> Layout {
-    if mode == ArtMode::Off
-        || !inference
-        || !io::stdin().is_terminal()
-        || !io::stdout().is_terminal()
-        || !io::stderr().is_terminal()
-    {
-        return Layout::None;
-    }
-    let term = std::env::var("TERM").unwrap_or_default();
-    if term == "dumb" {
-        return Layout::Plain;
-    }
-    // Recognize terminals that normally interpret ANSI cursor motion. On
-    // unknown Windows hosts, print a static drawing instead of escape codes.
-    let ansi = if cfg!(windows) {
-        std::env::var_os("WT_SESSION").is_some()
-            || std::env::var_os("ANSICON").is_some()
-            || std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "vscode")
-            || std::env::var("ConEmuANSI").is_ok_and(|v| v == "ON")
-    } else {
-        !term.is_empty()
-    };
-    if ansi
-        && !std::env::var("COLUMNS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .is_some_and(|n| n < 45)
-    {
+fn interactive_art(mode: ArtMode, inference: bool) -> bool {
+    mode != ArtMode::Off
+        && inference
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+}
+fn choose_layout(interactive: bool, ansi: bool, columns: Option<usize>) -> Layout {
+    if !interactive {
+        Layout::None
+    } else if ansi && !columns.is_some_and(|n| n < 45) {
         Layout::InPlace
     } else {
         Layout::Plain
@@ -491,24 +473,122 @@ const FUCHSIA: &str = "\x1b[38;2;255;0;255m";
 const BRIGHT_MAGENTA: &str = "\x1b[95m";
 const RESET_FOREGROUND: &str = "\x1b[39m";
 
-fn waiting_color(layout: Layout) -> &'static str {
-    // Keep unfamiliar terminals, redirected output, and NO_COLOR unstyled.
-    if layout != Layout::InPlace
-        || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
-    {
-        return "";
-    }
-    let colorterm = std::env::var("COLORTERM").unwrap_or_default();
-    let term = std::env::var("TERM").unwrap_or_default();
-    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
-    if std::env::var_os("WT_SESSION").is_some()
-        || matches!(colorterm.as_str(), "truecolor" | "24bit")
-        || term.contains("direct")
-        || matches!(program.as_str(), "vscode" | "iTerm.app")
-    {
+fn color_enabled() -> bool {
+    !std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+}
+fn waiting_color(ansi: bool, truecolor: bool, enabled: bool) -> &'static str {
+    if !ansi || !enabled {
+        ""
+    } else if truecolor {
         FUCHSIA
     } else {
         BRIGHT_MAGENTA
+    }
+}
+fn truecolor_hint(term: &str) -> bool {
+    let colorterm = std::env::var("COLORTERM").unwrap_or_default();
+    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    std::env::var_os("WT_SESSION").is_some()
+        || matches!(colorterm.as_str(), "truecolor" | "24bit")
+        || term.contains("direct")
+        || matches!(program.as_str(), "vscode" | "iTerm.app")
+}
+#[cfg(windows)]
+mod windows_console {
+    use windows_sys::Win32::{
+        Foundation::{HANDLE, INVALID_HANDLE_VALUE},
+        System::Console::{
+            CONSOLE_SCREEN_BUFFER_INFO, ENABLE_PROCESSED_OUTPUT,
+            ENABLE_VIRTUAL_TERMINAL_PROCESSING, FOREGROUND_BLUE, FOREGROUND_GREEN,
+            FOREGROUND_INTENSITY, FOREGROUND_RED, GetConsoleMode, GetConsoleScreenBufferInfo,
+            GetStdHandle, STD_ERROR_HANDLE, SetConsoleMode, SetConsoleTextAttribute,
+        },
+    };
+
+    // The original console mode is restored before the model reply is printed.
+    // These are borrowed OS standard handles, not owned resources.
+    pub(super) struct Console {
+        handle: HANDLE,
+        original_mode: Option<u32>,
+        pub(super) vt: bool,
+    }
+
+    impl Console {
+        pub(super) fn probe() -> Option<Self> {
+            // SAFETY: GetStdHandle requires no pointer parameters. The returned
+            // handle is borrowed and never closed by this module.
+            let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut mode = 0;
+            // SAFETY: mode is a valid, writable DWORD and handle was checked.
+            if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+                return None;
+            }
+            let desired = mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+            // SAFETY: Valid console handle and documented output mode flags.
+            let vt = desired == mode || unsafe { SetConsoleMode(handle, desired) } != 0;
+            Some(Self {
+                handle,
+                original_mode: (vt && desired != mode).then_some(mode),
+                vt,
+            })
+        }
+
+        fn info(&self) -> Option<CONSOLE_SCREEN_BUFFER_INFO> {
+            let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+            // SAFETY: info is writable and self.handle is a verified console handle.
+            (unsafe { GetConsoleScreenBufferInfo(self.handle, &mut info) } != 0).then_some(info)
+        }
+
+        pub(super) fn columns(&self) -> Option<usize> {
+            let info = self.info()?;
+            usize::try_from(i32::from(info.srWindow.Right) - i32::from(info.srWindow.Left) + 1).ok()
+        }
+
+        // Older/legacy console hosts can reject ANSI; use their native 16-color
+        // API for the static frame instead. The user's background and other
+        // attribute bits are preserved, and all attributes are restored on drop.
+        pub(super) fn native_magenta(&self) -> Option<ColorGuard> {
+            if self.vt {
+                return None;
+            }
+            let original = self.info()?.wAttributes;
+            let foreground_mask =
+                FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
+            let magenta = (original & !foreground_mask)
+                | FOREGROUND_RED
+                | FOREGROUND_BLUE
+                | FOREGROUND_INTENSITY;
+            // SAFETY: valid console handle and documented WORD character attributes.
+            if unsafe { SetConsoleTextAttribute(self.handle, magenta) } == 0 {
+                return None;
+            }
+            Some(ColorGuard {
+                handle: self.handle,
+                original,
+            })
+        }
+    }
+
+    impl Drop for Console {
+        fn drop(&mut self) {
+            if let Some(mode) = self.original_mode {
+                // SAFETY: restore the mode obtained from the same borrowed console.
+                unsafe { SetConsoleMode(self.handle, mode) };
+            }
+        }
+    }
+    pub(super) struct ColorGuard {
+        handle: HANDLE,
+        original: u16,
+    }
+    impl Drop for ColorGuard {
+        fn drop(&mut self) {
+            // SAFETY: restore the attributes obtained from the same console.
+            unsafe { SetConsoleTextAttribute(self.handle, self.original) };
+        }
     }
 }
 fn draw(
@@ -553,8 +633,36 @@ fn clear(out: &mut impl Write) -> io::Result<()> {
 /// Stop is signaled via channel disconnect after the request finishes. Artwork
 /// never holds the terminal lock while waiting and never delays a completed call.
 pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
-    let layout = layout(mode, inference);
-    let color = waiting_color(layout);
+    let interactive = interactive_art(mode, inference);
+    let term = std::env::var("TERM").unwrap_or_default();
+    let terminal_allowed = interactive && term != "dumb";
+    #[cfg(windows)]
+    let console = terminal_allowed
+        .then(windows_console::Console::probe)
+        .flatten();
+    // Prefer actual console API detection on Windows (including classic
+    // PowerShell). Environment hints are only a fallback for other ANSI hosts.
+    #[cfg(windows)]
+    let ansi = terminal_allowed
+        && console.as_ref().map_or_else(
+            || {
+                std::env::var_os("WT_SESSION").is_some()
+                    || std::env::var_os("ANSICON").is_some()
+                    || std::env::var("TERM_PROGRAM").is_ok_and(|v| v == "vscode")
+                    || std::env::var("ConEmuANSI").is_ok_and(|v| v == "ON")
+            },
+            |c| c.vt,
+        );
+    #[cfg(not(windows))]
+    let ansi = terminal_allowed && !term.is_empty();
+    let columns = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    #[cfg(windows)]
+    let columns = console.as_ref().and_then(|c| c.columns()).or(columns);
+    let layout = choose_layout(interactive, ansi, columns);
+    let enabled = color_enabled();
+    let color = waiting_color(ansi, truecolor_hint(&term), enabled);
     let begin = Instant::now();
     let mut last = None;
     let mut painted = false;
@@ -565,6 +673,14 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
     };
     while matches!(stop.recv_timeout(delay), Err(RecvTimeoutError::Timeout)) {
         let seconds = begin.elapsed().as_secs();
+        // The native legacy color guard is scoped to this frame/status line
+        // and restores attributes before the wait or normal output resumes.
+        #[cfg(windows)]
+        let _native_color = if enabled && layout != Layout::None && !ansi {
+            console.as_ref().and_then(|c| c.native_magenta())
+        } else {
+            None
+        };
         if layout != Layout::None && (!painted || layout == Layout::InPlace) {
             let now = Local::now();
             let idx = choose(mode, now.month(), now.day(), last, random());
@@ -582,7 +698,12 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
             last = Some(idx);
             painted = true;
         } else {
-            eprintln!("[provider] waiting: {seconds}s");
+            let reset = if color.is_empty() {
+                ""
+            } else {
+                RESET_FOREGROUND
+            };
+            eprintln!("{color}[provider] waiting: {seconds}s{reset}");
         }
         delay = Duration::from_secs(if layout == Layout::InPlace { 7 } else { 15 });
     }
@@ -651,8 +772,19 @@ mod tests {
                 assert!(text.lines().all(|line| line.ends_with(RESET_FOREGROUND)));
             }
         }
-        assert_eq!(waiting_color(Layout::None), "");
-        assert_eq!(waiting_color(Layout::Plain), "");
+        assert_eq!(waiting_color(false, true, true), "");
+        assert_eq!(waiting_color(true, true, false), "");
+        assert_eq!(waiting_color(true, true, true), FUCHSIA);
+        assert_eq!(waiting_color(true, false, true), BRIGHT_MAGENTA);
+    }
+    #[test]
+    fn detected_console_allows_color_and_rotation_without_environment_hints() {
+        assert!(choose_layout(true, true, Some(120)) == Layout::InPlace);
+        assert!(choose_layout(true, true, Some(30)) == Layout::Plain);
+        assert!(choose_layout(true, false, Some(120)) == Layout::Plain);
+        assert!(choose_layout(false, true, Some(120)) == Layout::None);
+        // Color on narrow ANSI consoles does not depend on cursor redraw.
+        assert_eq!(waiting_color(true, false, true), BRIGHT_MAGENTA);
     }
     #[test]
     fn fixed_height_frame_and_cleanup() {
