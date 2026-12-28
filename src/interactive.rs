@@ -7,6 +7,7 @@ use super::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use bianka::{
+    art::ArtMode,
     engine::{console_text, run},
     provider::{Backend, Ollama, Reasoning, ToolMode, is_cloud_model, validate_model_access},
     session::{self, Session, Settings, Status, Store},
@@ -34,6 +35,7 @@ struct Config {
     profile: String,
     num_ctx: Option<u32>,
     reasoning_levels: BTreeMap<String, Reasoning>,
+    art: ArtMode,
     timeout_secs: u64,
     retries: u8,
     history_bytes: usize,
@@ -51,6 +53,7 @@ impl Default for Config {
             profile: "general".into(),
             num_ctx: None,
             reasoning_levels: BTreeMap::new(),
+            art: ArtMode::Auto,
             timeout_secs: 900,
             retries: 2,
             history_bytes: 1_000_000,
@@ -124,7 +127,8 @@ impl Config {
             cloud,
         )?
         .with_mode(self.tool_mode)
-        .with_reasoning(self.reasoning()))
+        .with_reasoning(self.reasoning())
+        .with_art(self.art))
     }
 }
 #[derive(Clone, Debug)]
@@ -198,6 +202,7 @@ fn help() {
   /model [name|number] [effort] Choose model; saved for next launch
   /add [name:tag] [effort]     Add/pull a model; download after confirmation
   /reasoning [default|off|low|medium|high|xhigh|max]  Set saved model effort
+  /art [theme]          Set waiting artwork (auto, random, christmas, new-year, animals, life, earth, space, off...)
   /tools               Show active tools and compatibility protocol
   /protocol <auto|native|text|off>  Select tool handling
   /workspace <path>    Set the directory Bianka may inspect
@@ -307,6 +312,7 @@ impl Chat {
             "Reasoning: {} (change with /reasoning)",
             self.cfg.reasoning().label()
         );
+        println!("Waiting art: {} (/art to change)", self.cfg.art.label());
         Ok(())
     }
     fn select_with_reasoning(&mut self, choice: &str, effort: Option<Reasoning>) -> Result<()> {
@@ -393,6 +399,7 @@ impl Chat {
             self.cfg.max_turns,
             self.cfg.reasoning().label()
         );
+        println!("Waiting art: {} (/art to change)", self.cfg.art.label());
         if let Some((_, s)) = &self.active {
             println!("Session: {} ({:?})\n", s.id, s.status);
         }
@@ -485,7 +492,8 @@ impl Chat {
                     self.cloud,
                 )?
                 .with_mode(cfg.tool_mode)
-                .with_reasoning(cfg.reasoning);
+                .with_reasoning(cfg.reasoning)
+                .with_art(self.cfg.art);
                 self.workspace = cfg.workspace.clone();
                 self.cfg.model = Some(cfg.model.clone());
                 self.cfg.endpoint = cfg.endpoint.clone();
@@ -611,6 +619,20 @@ impl Chat {
                     } else {
                         println!("Download cancelled.");
                     }
+                }
+            }
+            "/art" => {
+                if arg.is_empty() {
+                    println!(
+                        "Art: {}. Themes: auto, random, christmas, new-year, winter, spring, summer, autumn, animals, life, earth, space, off",
+                        self.cfg.art.label()
+                    );
+                } else {
+                    let mode = ArtMode::from_str(arg, true).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    self.cfg.art = mode;
+                    self.cfg.save(&self.base)?;
+                    self.provider.set_art(mode);
+                    println!("Art: {} (saved)", mode.label());
                 }
             }
             "/reasoning" | "/effort" => {

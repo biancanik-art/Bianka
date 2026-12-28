@@ -754,3 +754,51 @@ fn first_launch_from_home_needs_no_workspace_argument() {
     handle.join().unwrap();
     assert_eq!(requests.lock().unwrap()[3].1["think"], "high");
 }
+
+#[test]
+fn art_preference_is_persisted_without_changing_provider_payload() {
+    use std::process::Stdio;
+    let t = tempdir().unwrap();
+    let w = t.path().join("work");
+    let state = t.path().join("state");
+    fs::create_dir(&w).unwrap();
+    let tags = json!({"models":[{"name":"fixture:latest"}]});
+    let (endpoint, requests, handle) = server(vec![
+        (200, tags.clone()),
+        (
+            200,
+            json!({"done":true,"message":{"role":"assistant","content":"ordinary response"}}),
+        ),
+        (200, tags),
+    ]);
+    let launch = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bianka"))
+            .args([
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--workspace",
+                w.to_str().unwrap(),
+                "--endpoint",
+                &endpoint,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert!(!o.stderr.contains(&27));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let first = launch(b"1\n/art xmas\nhello\n/exit\n");
+    assert!(first.contains("Art: christmas (saved)"));
+    assert!(first.contains("ordinary response"));
+    let second = launch(b"/art\n/exit\n");
+    assert!(second.contains("Art: christmas."));
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert!(r[1].1.get("art").is_none());
+    assert!(!r[1].1.to_string().contains("Waiting for model"));
+}

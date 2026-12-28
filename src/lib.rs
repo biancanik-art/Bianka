@@ -1,3 +1,4 @@
+pub mod art;
 pub mod compat;
 pub mod engine;
 pub mod provider;

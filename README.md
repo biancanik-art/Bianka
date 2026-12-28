@@ -1,4 +1,4 @@
-# Bianka 0.3.1
+# Bianka 0.3.2
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -91,12 +91,31 @@ The numbered reasoning menu is `0 default`, `1 off`, `2 low`, `3 medium`, `4 hig
 
 Reasoning controls are model-dependent. Bianka queries Ollama `/api/show` only for an explicitly selected non-default effort, caches that model's discovered metadata in-process and sends only supported named levels, or a supported on/off value. An above-ceiling effort maps to the highest available level; unsupported or undiscoverable controls are omitted, using the model's default. Older Ollama versions that explicitly report a thinking capability without values get the generic boolean control. OpenAI-compatible endpoints receive the exact `reasoning_effort` requested (`off` sends `none`), except `default` omits it. An API may reject an unsupported value; change to `/reasoning default` then `/resume`. Bianka shows the actual request value and records it in the model-response journal; it cannot guarantee model behavior or impose extra thinking on a non-reasoning model. Reasoning effort is separate from `/context`, which controls the Ollama context window, and `/turns`, which controls the harness turn budget. See [Ollama thinking controls](https://docs.ollama.com/capabilities/thinking) and [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
 
+## Waiting-time ASCII art
+
+Bianka displays small, original ASCII art during longer model requests in an interactive terminal. The first frame appears after three seconds; supported ANSI terminals rotate the drawing approximately every seven seconds and clear it before the reply. Unknown or narrow terminals print one static drawing and retain the standard wait messages. Redirected streams, scripted mode, model listing and downloads keep their regular plain-text progress. The artwork is UI only: it is never sent to the model, persisted in a session, or included in evidence journals.
+
+```text
+/art auto       Seasonal mix (default; local computer calendar)
+/art random     All 41 drawings, random without immediate repeats
+/art christmas  Christmas trees, gifts, reindeer and stockings
+/art new-year   Fireworks and midnight
+/art spring     Flowers, butterflies and seedlings
+/art animals    Cats, foxes, rabbits, owls, snails and more
+/art life       Hearts, coffee, books, robots and music symbols
+/art earth      Earth, forests, mountains and waterfalls
+/art space      Rockets, planets, satellites, moons and galaxies
+/art off        Plain wait messages
+```
+
+Other themes: `winter`, `summer`, `autumn`. `/art` shows the current theme and choices. The selection is saved in configuration. Auto uses the Northern Hemisphere calendar and mixes in year-round drawings; late December and early January favor Christmas, New Year and winter. Art reports elapsed time waiting for the API, not proof that the model is actively reasoning (it may be loading or otherwise waiting).
+
 ## Interactive use
 
 Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
 
 ```text
-Bianka 0.3.1  |  local model workspace
+Bianka 0.3.2  |  local model workspace
 Installed models:
     1. your-local-model:tag
 model > 1
@@ -117,6 +136,7 @@ This illustration is not captured output from a real model. Model names are disc
 | `/turns 100` | Configure per-run model turn budget. |
 | `/model` or `/model 1 high` | Select model by number or exact tag, optionally with reasoning effort; remembered. |
 | `/reasoning` or `/reasoning high` | Menu/direct reasoning selection for the current model; saved per model. |
+| `/art random`, `/art off` | Choose waiting-time artwork theme or disable; saved. |
 | `/add` or `/add <tag> [effort]` | Prompt for a tag or select an installed model; ask before pulling new local weights. |
 | `/tools` | List enabled tools and the active protocol. |
 | `/protocol auto` | Try native tool calling and automatically adapt if the server explicitly rejects tools. Default. |

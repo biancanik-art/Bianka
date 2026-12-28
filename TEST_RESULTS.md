@@ -13,3 +13,11 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 - `cargo test --offline --locked --all-targets`: **33 passed, 0 failed**.
 - Added synthetic HTTP verification of advertised Ollama reasoning levels, max-to-high capping, binary thinking controls, absent metadata, OpenAI-compatible `reasoning_effort`, menu/combined selection, per-model settings across process restart, and first launch from home without a workspace argument. The new launch test creates a dedicated workspace in a temporary synthetic home directory and completes a mock conversation.
 - Actual inference remains untested here; requested and sent effort are distinct from measured model reasoning. Windows/macOS target builds and tests remain for CI or a target-machine test.
+
+## v0.3.2 terminal artwork
+
+- `cargo fmt --all` and `cargo clippy --offline --locked --all-targets -- -D warnings`: passed.
+- `cargo test --offline --locked --all-targets`: **37 passed, 0 failed**.
+- `cargo build --offline --release --locked`: passed; `bianka --version` returned `bianka 0.3.2`.
+- Validated all 41 ASCII drawings' width and printable characters, theme selection and seasonal bias, no immediate repeats, fixed-height redraw and cleanup, saved theme configuration across restarts, and unchanged mock provider payloads. Piped CLI tests produced no ANSI cursor sequences.
+- Separate Linux pseudo-terminal exercise used an 11.25-second mock HTTP response: Christmas ornament at 3 seconds, tree at 10 seconds, ANSI cleanup followed by the mock answer; no waiting art in provider request or session checkpoint. This is not a real inference or native Windows terminal test. Unknown terminal hosts use static/plain mode; resizing a live terminal can affect cursor alignment.

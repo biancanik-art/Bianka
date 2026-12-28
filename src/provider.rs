@@ -1,4 +1,7 @@
-use crate::compat;
+use crate::{
+    art::{self, ArtMode},
+    compat,
+};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use reqwest::{StatusCode, Url, blocking::Client, redirect::Policy};
@@ -8,12 +11,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
 };
-use std::{
-    io::Read,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io::Read, sync::mpsc, thread, time::Duration};
 
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 
@@ -164,6 +162,7 @@ pub struct Ollama {
     mode: ToolMode,
     allow_cloud: bool,
     reasoning: Reasoning,
+    art: ArtMode,
     reasoning_metadata: RefCell<HashMap<String, Value>>,
     text_models: RefCell<HashSet<String>>,
 }
@@ -278,6 +277,7 @@ impl Ollama {
             mode: ToolMode::Auto,
             allow_cloud: cloud,
             reasoning: Reasoning::Default,
+            art: ArtMode::Off,
             reasoning_metadata: RefCell::new(HashMap::new()),
             text_models: RefCell::new(HashSet::new()),
         })
@@ -290,6 +290,13 @@ impl Ollama {
     pub fn with_reasoning(mut self, effort: Reasoning) -> Self {
         self.reasoning = effort;
         self
+    }
+    pub fn with_art(mut self, mode: ArtMode) -> Self {
+        self.art = mode;
+        self
+    }
+    pub fn set_art(&mut self, mode: ArtMode) {
+        self.art = mode;
     }
     pub fn set_reasoning(&mut self, effort: Reasoning) {
         self.reasoning = effort;
@@ -392,15 +399,9 @@ impl Ollama {
                 self.retries + 1
             );
             let (stop, heartbeat) = mpsc::channel::<()>();
-            let timer = thread::spawn(move || {
-                let begin = Instant::now();
-                while matches!(
-                    heartbeat.recv_timeout(Duration::from_secs(15)),
-                    Err(mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    eprintln!("[provider] waiting: {}s", begin.elapsed().as_secs());
-                }
-            });
+            let mode = self.art;
+            let inference = matches!(path, "api/chat" | "chat/completions");
+            let timer = thread::spawn(move || art::heartbeat(heartbeat, mode, inference));
             let result = (|| -> Result<(StatusCode, Vec<u8>)> {
                 let request = match body {
                     Some(data) => self.client.post(url.clone()).json(data),
