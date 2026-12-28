@@ -28,3 +28,9 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 - `cargo test --offline --locked --all-targets`: **43 passed, 0 failed**.
 - Six new synthetic integration tests exercise explicit timestamp units/offsets and missing timezone rejection, valid and corrupted MFT fixups, USN V2/V3/V4 and malformed length, a minimal registry root key, malformed EVTX/hive input, and mixed CSV/JSONL/gzip timeline ordering/counts, date filters, hash verification and output scope. No real-world EVTX record decoding, transaction-log recovery, full-size case corpus, actual inference or Windows/macOS runtime was validated in this development environment.
 - `cargo build --offline --release --locked`: passed; release executable returned `bianka 0.4.0`.
+
+## v0.4.1 fuchsia waiting indicator
+
+- Formatting, Clippy with warnings denied, all-target tests and release build passed; **44 passed, 0 failed**. Release executable reports `bianka 0.4.1`.
+- Unit test checks RGB fuchsia and bright-magenta fallback frames, including a foreground reset on every line and plain output for unrecognized layouts.
+- Linux pseudo-terminal exercise with mock HTTP inference verified two fuchsia frames (at 3 and 10 seconds), ten resets, cursor cleanup, uncolored subsequent answer, and no UI strings in the provider request or session checkpoint. Actual Windows rendering remains untested.

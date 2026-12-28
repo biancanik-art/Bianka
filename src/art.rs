@@ -487,20 +487,59 @@ fn layout(mode: ArtMode, inference: bool) -> Layout {
     }
 }
 const ROWS: usize = 5;
-fn draw(out: &mut impl Write, frame: &Frame, elapsed: u64, redraw: bool) -> io::Result<()> {
+const FUCHSIA: &str = "\x1b[38;2;255;0;255m";
+const BRIGHT_MAGENTA: &str = "\x1b[95m";
+const RESET_FOREGROUND: &str = "\x1b[39m";
+
+fn waiting_color(layout: Layout) -> &'static str {
+    // Keep unfamiliar terminals, redirected output, and NO_COLOR unstyled.
+    if layout != Layout::InPlace
+        || std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+    {
+        return "";
+    }
+    let colorterm = std::env::var("COLORTERM").unwrap_or_default();
+    let term = std::env::var("TERM").unwrap_or_default();
+    let program = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    if std::env::var_os("WT_SESSION").is_some()
+        || matches!(colorterm.as_str(), "truecolor" | "24bit")
+        || term.contains("direct")
+        || matches!(program.as_str(), "vscode" | "iTerm.app")
+    {
+        FUCHSIA
+    } else {
+        BRIGHT_MAGENTA
+    }
+}
+fn draw(
+    out: &mut impl Write,
+    frame: &Frame,
+    elapsed: u64,
+    redraw: bool,
+    color: &str,
+) -> io::Result<()> {
     if redraw {
         write!(out, "\x1b[{ROWS}A\r")?;
     }
+    let reset = if color.is_empty() {
+        ""
+    } else {
+        RESET_FOREGROUND
+    };
     for row in &frame.rows {
         if redraw {
             write!(out, "\r\x1b[2K")?;
         }
-        writeln!(out, "{row}")?;
+        writeln!(out, "{color}{row}{reset}")?;
     }
     if redraw {
         write!(out, "\r\x1b[2K")?;
     }
-    writeln!(out, "Waiting for model: {elapsed}s | {}", frame.name)?;
+    writeln!(
+        out,
+        "{color}Waiting for model: {elapsed}s | {}{reset}",
+        frame.name
+    )?;
     out.flush()
 }
 fn clear(out: &mut impl Write) -> io::Result<()> {
@@ -515,6 +554,7 @@ fn clear(out: &mut impl Write) -> io::Result<()> {
 /// never holds the terminal lock while waiting and never delays a completed call.
 pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
     let layout = layout(mode, inference);
+    let color = waiting_color(layout);
     let begin = Instant::now();
     let mut last = None;
     let mut painted = false;
@@ -533,6 +573,7 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
                 &FRAMES[idx],
                 seconds,
                 painted && layout == Layout::InPlace,
+                color,
             )
             .is_err()
             {
@@ -596,13 +637,31 @@ mod tests {
         }
     }
     #[test]
+    fn thinking_art_is_fuchsia_and_resets_every_line() {
+        for color in [FUCHSIA, BRIGHT_MAGENTA] {
+            for redraw in [false, true] {
+                let mut out = Vec::new();
+                draw(&mut out, &FRAMES[0], 3, redraw, color).unwrap();
+                let text = String::from_utf8(out).unwrap();
+                assert_eq!(text.matches(color).count(), ROWS);
+                assert_eq!(text.matches(RESET_FOREGROUND).count(), ROWS);
+                assert!(text.contains(&format!(
+                    "{color}Waiting for model: 3s | Tree{RESET_FOREGROUND}"
+                )));
+                assert!(text.lines().all(|line| line.ends_with(RESET_FOREGROUND)));
+            }
+        }
+        assert_eq!(waiting_color(Layout::None), "");
+        assert_eq!(waiting_color(Layout::Plain), "");
+    }
+    #[test]
     fn fixed_height_frame_and_cleanup() {
         let mut b = Vec::new();
-        draw(&mut b, &FRAMES[0], 3, false).unwrap();
+        draw(&mut b, &FRAMES[0], 3, false, "").unwrap();
         assert_eq!(b.iter().filter(|&&c| c == b'\n').count(), ROWS);
         assert!(!b.contains(&27));
         b.clear();
-        draw(&mut b, &FRAMES[1], 10, true).unwrap();
+        draw(&mut b, &FRAMES[1], 10, true, FUCHSIA).unwrap();
         assert!(b.starts_with(b"\x1b[5A\r"));
         b.clear();
         clear(&mut b).unwrap();
