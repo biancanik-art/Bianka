@@ -1,4 +1,4 @@
-# Bianka 0.3.0
+# Bianka 0.3.1
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -75,12 +75,28 @@ bianka run --profile coding --auto --model YOUR_INSTALLED_MODEL --max-turns 100 
 
 This runs without per-call approvals; replace the tag and task. Do not disconnect an unsupervised SSH process and assume it will stay alive. No cloud VM is created or managed by Bianka itself.
 
+## Zero-argument launch and reasoning menu
+
+Run `bianka` from any work folder. Existing model selection and per-model reasoning preferences are remembered. On a first launch from your home/drive root that would encompass private session state, Bianka creates a dedicated `BiankaWorkspace` folder under your home directory (or reuses the previously selected safe workspace). Change directories inside Bianka with `/workspace <path>`. Explicit invalid workspace overrides still require correction.
+
+```text
+bianka
+model > 1 high
+bianka > /reasoning
+reasoning > 5
+bianka > hello
+```
+
+The numbered reasoning menu is `0 default`, `1 off`, `2 low`, `3 medium`, `4 high`, `5 xhigh`, `6 max`. `/reasoning high` changes the current model directly. `/model 1 high` and `/add gemma4:12b medium` combine model selection with effort; `/add` alone prompts for the model tag and optional effort. Download confirmation still protects disk space. No launch arguments are required. The chosen effort is saved per backend, endpoint and model; changing it in an active conversation preserves its history and updates the checkpoint. Scripted runs may optionally use `--reasoning high`; resume/continue preserve prior settings unless explicitly overridden.
+
+Reasoning controls are model-dependent. Bianka queries Ollama `/api/show` only for an explicitly selected non-default effort, caches that model's discovered metadata in-process and sends only supported named levels, or a supported on/off value. An above-ceiling effort maps to the highest available level; unsupported or undiscoverable controls are omitted, using the model's default. Older Ollama versions that explicitly report a thinking capability without values get the generic boolean control. OpenAI-compatible endpoints receive the exact `reasoning_effort` requested (`off` sends `none`), except `default` omits it. An API may reject an unsupported value; change to `/reasoning default` then `/resume`. Bianka shows the actual request value and records it in the model-response journal; it cannot guarantee model behavior or impose extra thinking on a non-reasoning model. Reasoning effort is separate from `/context`, which controls the Ollama context window, and `/turns`, which controls the harness turn budget. See [Ollama thinking controls](https://docs.ollama.com/capabilities/thinking) and [Chat Completions API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create).
+
 ## Interactive use
 
 Run `bianka` from the directory you want to inspect. On first startup, choose the number or name of a locally installed Ollama model. Bianka remembers your selection for subsequent launches. If no model is installed, use `/add <tag>` to request a pull through Ollama; downloading requires your confirmation. Type normal messages to chat and use the registered tools without extra CLI arguments.
 
 ```text
-Bianka 0.3.0  |  local model workspace
+Bianka 0.3.1  |  local model workspace
 Installed models:
     1. your-local-model:tag
 model > 1
@@ -99,8 +115,9 @@ This illustration is not captured output from a real model. Model names are disc
 | `/provider ollama`, `/provider openai URL` | Switch inference backend. |
 | `/auto on`, `/auto off` | Grant/revoke unattended coding edits and fixed registered tasks. |
 | `/turns 100` | Configure per-run model turn budget. |
-| `/model` or `/model 1` | Select a model by number or exact tag; remembered. With no argument, select at the next prompt. |
-| `/add <tag>` | Select an installed model or ask before pulling the specified model through Ollama. A download may require substantial disk space and network access. |
+| `/model` or `/model 1 high` | Select model by number or exact tag, optionally with reasoning effort; remembered. |
+| `/reasoning` or `/reasoning high` | Menu/direct reasoning selection for the current model; saved per model. |
+| `/add` or `/add <tag> [effort]` | Prompt for a tag or select an installed model; ask before pulling new local weights. |
 | `/tools` | List enabled tools and the active protocol. |
 | `/protocol auto` | Try native tool calling and automatically adapt if the server explicitly rejects tools. Default. |
 | `/protocol text` | Force Bianka's JSON compatibility protocol. |

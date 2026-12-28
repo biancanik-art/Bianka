@@ -6,3 +6,10 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 
 - `cargo fmt --all` and `cargo clippy --offline --locked --all-targets -- -D warnings`: passed.
 - `cargo test --offline --locked --all-targets`: **28 passed, 0 failed**, including actual Git status against a temporary synthetic repository and model switching by number after `/models`.
+
+## v0.3.1 interactive reasoning and startup
+
+- `cargo fmt --all` and `cargo clippy --offline --locked --all-targets -- -D warnings`: passed.
+- `cargo test --offline --locked --all-targets`: **33 passed, 0 failed**.
+- Added synthetic HTTP verification of advertised Ollama reasoning levels, max-to-high capping, binary thinking controls, absent metadata, OpenAI-compatible `reasoning_effort`, menu/combined selection, per-model settings across process restart, and first launch from home without a workspace argument. The new launch test creates a dedicated workspace in a temporary synthetic home directory and completes a mock conversation.
+- Actual inference remains untested here; requested and sent effort are distinct from measured model reasoning. Windows/macOS target builds and tests remain for CI or a target-machine test.

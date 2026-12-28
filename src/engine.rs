@@ -242,7 +242,7 @@ pub fn run<P: Provider>(
             .generated_tokens_reported
             .saturating_add(generated_tokens.unwrap_or(0));
         session.model_turns += 1;
-        store.event("model_response",json!({"turn":turn,"elapsed_ms":begin.elapsed().as_millis() as u64,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens,"done_reason":response["done_reason"],"protocol":response["bianka_protocol"]}))?;
+        store.event("model_response",json!({"turn":turn,"elapsed_ms":begin.elapsed().as_millis() as u64,"prompt_tokens":prompt_tokens,"generated_tokens":generated_tokens,"done_reason":response["done_reason"],"protocol":response["bianka_protocol"],"reasoning":response["bianka_reasoning"]}))?;
         let (message, pending) = match parse_response(&response) {
             Ok(value) => value,
             Err(error) => {

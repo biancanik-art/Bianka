@@ -571,3 +571,186 @@ fn fixed_git_task_runs_on_synthetic_workspace() {
     assert_eq!(result["ok"], true, "{result}");
     assert!(result["stdout"].as_str().unwrap().contains("synthetic.txt"));
 }
+
+#[test]
+fn reasoning_discovers_ollama_supported_levels_and_caps_max() {
+    use bianka::provider::Reasoning;
+    let reply = json!({"done":true,"message":{"role":"assistant","content":"ready"}});
+    let (endpoint, requests, handle) = server(vec![
+        (
+            200,
+            json!({"thinking":{"values":["low","medium","high"],"default":"medium"}}),
+        ),
+        (200, reply.clone()),
+        (200, reply),
+    ]);
+    let p = Ollama::new(&endpoint, 5, 0)
+        .unwrap()
+        .with_reasoning(Reasoning::Max);
+    let m = [json!({"role":"user","content":"hello"})];
+    let r = p.chat("fixture", &m, &[], None).unwrap();
+    assert_eq!(r["bianka_reasoning"]["requested"], "max");
+    assert_eq!(r["bianka_reasoning"]["sent"], "high");
+    p.chat("fixture", &m, &[], None).unwrap();
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert!(r[0].0.starts_with("POST /api/show"));
+    assert_eq!(r[0].1["model"], "fixture");
+    assert_eq!(r[1].1["think"], "high");
+    assert_eq!(r[2].1["think"], "high");
+}
+
+#[test]
+fn reasoning_boolean_and_missing_metadata_are_not_reported_as_distinct_levels() {
+    use bianka::provider::Reasoning;
+    let reply = json!({"done":true,"message":{"role":"assistant","content":"ready"}});
+    let (endpoint, requests, handle) = server(vec![
+        (200, json!({"thinking":{"values":[true,false]}})),
+        (200, reply.clone()),
+        (200, json!({"capabilities":["completion"]})),
+        (200, reply),
+    ]);
+    let p = Ollama::new(&endpoint, 5, 0)
+        .unwrap()
+        .with_reasoning(Reasoning::Xhigh);
+    let m = [json!({"role":"user","content":"hello"})];
+    assert_eq!(
+        p.chat("thinking", &m, &[], None).unwrap()["bianka_reasoning"]["sent"],
+        true
+    );
+    assert!(p.chat("no-thinking", &m, &[], None).unwrap()["bianka_reasoning"]["sent"].is_null());
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    assert_eq!(r[1].1["think"], true);
+    assert!(r[3].1.get("think").is_none());
+}
+
+#[test]
+fn reasoning_openai_forwards_explicit_effort() {
+    use bianka::provider::{Backend, Reasoning};
+    let (endpoint, requests, handle) = server(vec![(
+        200,
+        json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ready"}}]}),
+    )]);
+    let p = Ollama::connect(Backend::Openai, &format!("{endpoint}/v1"), 5, 0, true)
+        .unwrap()
+        .with_reasoning(Reasoning::Xhigh);
+    let r = p
+        .chat(
+            "fixture",
+            &[json!({"role":"user","content":"hello"})],
+            &[],
+            None,
+        )
+        .unwrap();
+    assert_eq!(r["bianka_reasoning"]["sent"], "xhigh");
+    handle.join().unwrap();
+    assert_eq!(requests.lock().unwrap()[0].1["reasoning_effort"], "xhigh");
+}
+
+#[test]
+fn interactive_reasoning_menu_and_model_preferences_survive_restart() {
+    use std::process::Stdio;
+    let t = tempdir().unwrap();
+    let w = t.path().join("work");
+    let state = t.path().join("state");
+    fs::create_dir(&w).unwrap();
+    let tags = json!({"models":[{"name":"a:latest"},{"name":"b:latest"}]});
+    let show = json!({"thinking":{"values":["low","medium","high","max"]}});
+    let reply = json!({"done":true,"message":{"role":"assistant","content":"ok"}});
+    let (endpoint, requests, handle) = server(vec![
+        (200, tags.clone()),
+        (200, show.clone()),
+        (200, reply.clone()),
+        (200, tags.clone()),
+        (200, show.clone()),
+        (200, reply.clone()),
+        (200, tags.clone()),
+        (200, tags),
+        (200, show),
+        (200, reply),
+    ]);
+    let launch = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bianka"))
+            .args([
+                "--state-dir",
+                state.to_str().unwrap(),
+                "--workspace",
+                w.to_str().unwrap(),
+                "--endpoint",
+                &endpoint,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let o = child.wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let first = launch(b"1\n/reasoning\n4\nhello\n/models\n2 max\nhello\n/exit\n");
+    assert!(first.contains("Reasoning: high (saved"));
+    assert!(first.contains("Reasoning: max (saved"));
+    let second = launch(b"/models\n1\nhello\n/exit\n");
+    assert!(second.contains("Reasoning: high"));
+    handle.join().unwrap();
+    let r = requests.lock().unwrap();
+    let chats: Vec<_> = r
+        .iter()
+        .filter(|(p, _)| p.starts_with("POST /api/chat"))
+        .map(|(_, b)| (&b["model"], &b["think"]))
+        .collect();
+    assert_eq!(
+        chats,
+        vec![
+            (&json!("a:latest"), &json!("high")),
+            (&json!("b:latest"), &json!("max")),
+            (&json!("a:latest"), &json!("high"))
+        ]
+    );
+}
+
+#[test]
+fn first_launch_from_home_needs_no_workspace_argument() {
+    use std::process::Stdio;
+    let t = tempdir().unwrap();
+    let home = t.path().join("home");
+    fs::create_dir(&home).unwrap();
+    let tags = json!({"models":[{"name":"fixture:latest"}]});
+    let (endpoint, requests, handle) = server(vec![
+        (200, tags.clone()),
+        (200, tags),
+        (200, json!({"thinking":{"values":["medium","high"]}})),
+        (
+            200,
+            json!({"done":true,"message":{"role":"assistant","content":"first launch works"}}),
+        ),
+    ]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .args(["--endpoint", &endpoint])
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .current_dir(&home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/add\nfixture:latest high\nhello\n/exit\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(stdout.contains("Using dedicated workspace"), "{stdout}");
+    assert!(stdout.contains("first launch works"), "{stdout}");
+    assert!(home.join("BiankaWorkspace").is_dir());
+    assert!(home.join(".bianka").is_dir());
+    handle.join().unwrap();
+    assert_eq!(requests.lock().unwrap()[3].1["think"], "high");
+}

@@ -8,13 +8,15 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use bianka::{
     engine::{console_text, run},
-    provider::{Backend, Ollama, ToolMode, is_cloud_model, validate_model_access},
+    provider::{Backend, Ollama, Reasoning, ToolMode, is_cloud_model, validate_model_access},
     session::{self, Session, Settings, Status, Store},
     tools::{Workspace, definitions},
 };
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
@@ -31,6 +33,7 @@ struct Config {
     last_workspace: Option<PathBuf>,
     profile: String,
     num_ctx: Option<u32>,
+    reasoning_levels: BTreeMap<String, Reasoning>,
     timeout_secs: u64,
     retries: u8,
     history_bytes: usize,
@@ -47,6 +50,7 @@ impl Default for Config {
             last_workspace: None,
             profile: "general".into(),
             num_ctx: None,
+            reasoning_levels: BTreeMap::new(),
             timeout_secs: 900,
             retries: 2,
             history_bytes: 1_000_000,
@@ -95,6 +99,22 @@ impl Config {
         }
         Ok(())
     }
+    fn model_key(&self, model: &str) -> String {
+        format!("{:?}|{}|{}", self.backend, self.endpoint, model)
+    }
+    fn reasoning(&self) -> Reasoning {
+        self.model
+            .as_deref()
+            .and_then(|m| self.reasoning_levels.get(&self.model_key(m)))
+            .copied()
+            .unwrap_or_default()
+    }
+    fn set_reasoning(&mut self, effort: Reasoning) -> Result<()> {
+        let model = self.model.as_deref().context("select a model first")?;
+        let key = self.model_key(model);
+        self.reasoning_levels.insert(key, effort);
+        Ok(())
+    }
     fn provider(&self, cloud: bool) -> Result<Ollama> {
         Ok(Ollama::connect(
             self.backend,
@@ -103,7 +123,8 @@ impl Config {
             self.retries,
             cloud,
         )?
-        .with_mode(self.tool_mode))
+        .with_mode(self.tool_mode)
+        .with_reasoning(self.reasoning()))
     }
 }
 #[derive(Clone, Debug)]
@@ -142,6 +163,30 @@ fn read_input(input: &mut impl BufRead, prompt: &str) -> Result<Option<String>> 
 fn safe(s: &str) -> String {
     console_text(s)
 }
+fn parse_reasoning(value: &str) -> Result<Reasoning> {
+    let value = match value.trim() {
+        "0" => "default",
+        "1" => "off",
+        "2" => "low",
+        "3" => "medium",
+        "4" => "high",
+        "5" => "xhigh",
+        "6" => "max",
+        other => other,
+    };
+    Reasoning::from_str(value, true)
+        .map_err(|e| anyhow::anyhow!("{e}; use /reasoning for the menu"))
+}
+fn model_and_reasoning(arg: &str) -> Result<(&str, Option<Reasoning>)> {
+    let mut parts = arg.split_whitespace();
+    let model = parts.next().unwrap_or("");
+    let effort = parts.next().map(parse_reasoning).transpose()?;
+    ensure!(
+        parts.next().is_none(),
+        "usage: <model name or number> [reasoning level]"
+    );
+    Ok((model, effort))
+}
 fn help() {
     println!(
         r#"Commands
@@ -150,8 +195,9 @@ fn help() {
   /provider <ollama|openai URL>  Switch API backend (cloud requires opt-in)
   /auto <on|off>       Enable trusted coding writes and fixed build/test tasks
   /turns <number>     Set unattended model-turn budget
-  /model [name|number] Choose a model; saved for next launch
-  /add <name:tag>      Pull a model using Ollama, after confirmation
+  /model [name|number] [effort] Choose model; saved for next launch
+  /add [name:tag] [effort]     Add/pull a model; download after confirmation
+  /reasoning [default|off|low|medium|high|xhigh|max]  Set saved model effort
   /tools               Show active tools and compatibility protocol
   /protocol <auto|native|text|off>  Select tool handling
   /workspace <path>    Set the directory Bianka may inspect
@@ -180,6 +226,7 @@ struct Chat {
     allow_tasks: bool,
     cloud: bool,
     selecting: bool,
+    startup_reasoning: Option<Reasoning>,
 }
 impl Chat {
     fn model(&self) -> Option<&str> {
@@ -242,6 +289,11 @@ impl Chat {
             self.cfg.save(&self.base)?;
         }
         self.selecting = false;
+        if let Some(effort) = self.startup_reasoning.take() {
+            self.cfg.set_reasoning(effort)?;
+            self.cfg.save(&self.base)?;
+        }
+        self.provider.set_reasoning(self.cfg.reasoning());
         println!(
             "Model: {}. {}",
             safe(&name),
@@ -250,6 +302,32 @@ impl Chat {
             } else {
                 "Tools disabled."
             }
+        );
+        println!(
+            "Reasoning: {} (change with /reasoning)",
+            self.cfg.reasoning().label()
+        );
+        Ok(())
+    }
+    fn select_with_reasoning(&mut self, choice: &str, effort: Option<Reasoning>) -> Result<()> {
+        self.select(choice)?;
+        if let Some(effort) = effort {
+            self.change_reasoning(effort)?;
+        }
+        Ok(())
+    }
+    fn change_reasoning(&mut self, effort: Reasoning) -> Result<()> {
+        self.cfg.set_reasoning(effort)?;
+        self.cfg.save(&self.base)?;
+        self.provider.set_reasoning(effort);
+        if let Some((store, s)) = &mut self.active {
+            s.settings.reasoning = effort;
+            store.save(s)?;
+            store.event("settings_overridden", json!({"reasoning":effort}))?;
+        }
+        println!(
+            "Reasoning: {} (saved for this model; actual controls depend on provider/model)",
+            effort.label()
         );
         Ok(())
     }
@@ -270,6 +348,7 @@ impl Chat {
             workspace: self.workspace.clone(),
             profile: self.cfg.profile.clone(),
             num_ctx: self.cfg.num_ctx,
+            reasoning: self.cfg.reasoning(),
             timeout_secs: self.cfg.timeout_secs,
             retries: self.cfg.retries,
             history_bytes: self.cfg.history_bytes,
@@ -303,7 +382,7 @@ impl Chat {
                 .unwrap_or_else(|| "Ollama default".into())
         );
         println!(
-            "Backend: {:?} | Cloud permission: {} | Coding auto: {} | Turn budget: {}",
+            "Backend: {:?} | Cloud permission: {} | Coding auto: {} | Turn budget: {} | Reasoning: {}",
             self.cfg.backend,
             if self.cloud {
                 "ON (data may leave this machine)"
@@ -311,7 +390,8 @@ impl Chat {
                 "OFF"
             },
             self.allow_tasks,
-            self.cfg.max_turns
+            self.cfg.max_turns,
+            self.cfg.reasoning().label()
         );
         if let Some((_, s)) = &self.active {
             println!("Session: {} ({:?})\n", s.id, s.status);
@@ -404,11 +484,13 @@ impl Chat {
                     cfg.retries,
                     self.cloud,
                 )?
-                .with_mode(cfg.tool_mode);
+                .with_mode(cfg.tool_mode)
+                .with_reasoning(cfg.reasoning);
                 self.workspace = cfg.workspace.clone();
                 self.cfg.model = Some(cfg.model.clone());
                 self.cfg.endpoint = cfg.endpoint.clone();
                 self.cfg.backend = cfg.backend;
+                self.cfg.set_reasoning(cfg.reasoning)?;
                 self.cfg.profile = cfg.profile.clone();
                 self.cfg.num_ctx = cfg.num_ctx;
                 self.cfg.timeout_secs = cfg.timeout_secs;
@@ -463,6 +545,7 @@ impl Chat {
                 self.selecting = true;
             }
             "/model" => {
+                let (arg, effort) = model_and_reasoning(arg)?;
                 if arg.is_empty()
                     || arg.parse::<usize>().is_ok()
                     || !(self.cloud && (is_cloud_model(arg) || self.cfg.backend == Backend::Openai))
@@ -473,14 +556,30 @@ impl Chat {
                     self.list();
                     self.selecting = true;
                 } else {
-                    self.select(arg)?;
+                    self.select_with_reasoning(arg, effort)?;
                 }
             }
             "/add" => {
-                ensure!(!arg.is_empty(), "usage: /add <name:tag>");
+                let entered;
+                let arg = if arg.is_empty() {
+                    let Some(value) =
+                        read_input(input, "Model name:tag [effort] (empty cancels): ")?
+                    else {
+                        return Ok(false);
+                    };
+                    if value.trim().is_empty() {
+                        return Ok(true);
+                    }
+                    entered = value;
+                    entered.as_str()
+                } else {
+                    arg
+                };
+                let (arg, effort) = model_and_reasoning(arg)?;
+                ensure!(!arg.is_empty(), "usage: /add <name:tag> [effort]");
                 validate_model_access(arg, self.cloud)?;
                 if self.cfg.backend == Backend::Openai || is_cloud_model(arg) {
-                    self.select(arg)?;
+                    self.select_with_reasoning(arg, effort)?;
                     return Ok(true);
                 }
                 self.refresh()?;
@@ -488,7 +587,7 @@ impl Chat {
                     m.name.eq_ignore_ascii_case(arg)
                         || m.name.eq_ignore_ascii_case(&format!("{arg}:latest"))
                 }) {
-                    self.select(arg)?;
+                    self.select_with_reasoning(arg, effort)?;
                 } else {
                     let choice = read_input(
                         input,
@@ -508,11 +607,37 @@ impl Chat {
                             response
                         );
                         self.refresh()?;
-                        self.select(arg)?;
+                        self.select_with_reasoning(arg, effort)?;
                     } else {
                         println!("Download cancelled.");
                     }
                 }
+            }
+            "/reasoning" | "/effort" => {
+                ensure!(self.model().is_some(), "select a model first");
+                let effort = if arg.is_empty() {
+                    println!(
+                        "Reasoning for {} (current: {})",
+                        safe(self.model().unwrap_or("")),
+                        self.cfg.reasoning().label()
+                    );
+                    println!(
+                        "  0. Default (model decides)\n  1. Off\n  2. Low\n  3. Medium\n  4. High\n  5. XHigh\n  6. Max"
+                    );
+                    println!(
+                        "Levels depend on the selected model; unsupported levels cannot increase its actual reasoning."
+                    );
+                    let Some(choice) = read_input(input, "reasoning > ")? else {
+                        return Ok(false);
+                    };
+                    if choice.trim().is_empty() {
+                        return Ok(true);
+                    }
+                    parse_reasoning(&choice)?
+                } else {
+                    parse_reasoning(arg)?
+                };
+                self.change_reasoning(effort)?;
             }
             "/tools" => {
                 if !self.cfg.tools_enabled {
@@ -746,15 +871,28 @@ impl Chat {
     }
 }
 
-pub fn start(
-    state: Option<PathBuf>,
-    model: Option<String>,
-    workspace: Option<PathBuf>,
-    endpoint: Option<String>,
-    backend: Option<Backend>,
-    cloud: bool,
-    auto: bool,
-) -> Result<i32> {
+pub(super) struct Startup {
+    pub state: Option<PathBuf>,
+    pub model: Option<String>,
+    pub workspace: Option<PathBuf>,
+    pub endpoint: Option<String>,
+    pub backend: Option<Backend>,
+    pub cloud: bool,
+    pub auto: bool,
+    pub reasoning: Option<Reasoning>,
+}
+pub(super) fn start(options: Startup) -> Result<i32> {
+    let Startup {
+        state,
+        model,
+        workspace,
+        endpoint,
+        backend,
+        cloud,
+        auto,
+        reasoning,
+    } = options;
+    let default_state = state.is_none();
     let state = state.map_or_else(home_state, Ok)?;
     let explicit_workspace = workspace.is_some();
     let mut root = Workspace::new(&workspace.map_or_else(std::env::current_dir, Ok)?, false)?
@@ -775,6 +913,25 @@ pub fn start(
             "Using previous workspace: {}",
             safe(&root.to_string_lossy())
         );
+    }
+    // A first launch from the home/drive root may encompass private state.
+    // Set up a dedicated work folder rather than forcing CLI arguments.
+    if default_state
+        && !explicit_workspace
+        && check_state_outside_workspace(&state, &root).is_err()
+        && let Some(home) = state.parent()
+    {
+        let folder = home.join("BiankaWorkspace");
+        if fs::create_dir_all(&folder).is_ok()
+            && let Ok(w) = Workspace::new(&folder, false)
+            && check_state_outside_workspace(&state, w.root()).is_ok()
+        {
+            root = w.root().to_path_buf();
+            println!(
+                "Using dedicated workspace: {}. Change with /workspace.",
+                safe(&root.to_string_lossy())
+            );
+        }
     }
     // Do not write state under evidence; the user can choose a narrower scope.
     while check_state_outside_workspace(&state, &root).is_err() {
@@ -849,6 +1006,7 @@ pub fn start(
         allow_tasks: auto,
         cloud,
         selecting: false,
+        startup_reasoning: reasoning,
     };
     println!(
         "Bianka {}  |  local model workspace",
@@ -887,9 +1045,14 @@ pub fn start(
             chat.selecting = chat.cfg.model.is_none();
         }
     }
+    if chat.model().is_some()
+        && let Some(effort) = chat.startup_reasoning.take()
+    {
+        chat.change_reasoning(effort)?;
+    }
     chat.cfg.save(&chat.base)?;
     chat.describe();
-    println!("Type a message. /help for commands, /models to switch models, /exit to quit.");
+    println!("Type a message. /models to switch, /reasoning to choose effort, /help for commands.");
     while let Some(line) = read_input(
         &mut input,
         if chat.selecting {
@@ -905,7 +1068,9 @@ pub fn start(
         let result = if line.starts_with('/') {
             chat.command(line, &mut input)
         } else if chat.selecting || chat.model().is_none() {
-            chat.select(line).map(|_| true)
+            model_and_reasoning(line)
+                .and_then(|(name, effort)| chat.select_with_reasoning(name, effort))
+                .map(|_| true)
         } else {
             chat.submit(line.to_owned()).map(|_| true)
         };

@@ -37,6 +37,7 @@ fn settings(workspace: &Path) -> Settings {
         workspace: workspace.canonicalize().unwrap(),
         profile: "dfir".into(),
         num_ctx: None,
+        reasoning: Default::default(),
         timeout_secs: 30,
         retries: 0,
         history_bytes: 100000,

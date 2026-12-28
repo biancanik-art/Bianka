@@ -28,6 +28,8 @@ pub struct Settings {
     pub workspace: PathBuf,
     pub profile: String,
     pub num_ctx: Option<u32>,
+    #[serde(default)]
+    pub reasoning: crate::provider::Reasoning,
     pub timeout_secs: u64,
     pub retries: u8,
     pub history_bytes: usize,

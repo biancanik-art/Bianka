@@ -4,7 +4,10 @@ use clap::ValueEnum;
 use reqwest::{StatusCode, Url, blocking::Client, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
 use std::{
     io::Read,
     sync::mpsc,
@@ -33,6 +36,93 @@ pub enum ToolMode {
     Auto,
     Native,
     Text,
+}
+
+/// Requested effort, independently of any particular provider's capabilities.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Reasoning {
+    #[default]
+    Default,
+    #[value(alias = "none")]
+    Off,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+impl Reasoning {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+    fn rank(self) -> u8 {
+        match self {
+            Self::Default | Self::Off => 0,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+            Self::Xhigh => 4,
+            Self::Max => 5,
+        }
+    }
+}
+/// Use only explicitly advertised values. Some older servers advertise the
+/// thinking capability but not its detailed control values; then use on/off.
+fn resolve_ollama_reasoning(requested: Reasoning, metadata: &Value) -> Option<Value> {
+    if requested == Reasoning::Default {
+        return None;
+    }
+    if let Some(values) = metadata["thinking"]["values"].as_array() {
+        if values.iter().any(|v| v.as_str() == Some(requested.label())) {
+            return Some(json!(requested.label()));
+        }
+        if requested == Reasoning::Off && values.contains(&json!(false)) {
+            return Some(json!(false));
+        }
+        let named = [
+            Reasoning::Low,
+            Reasoning::Medium,
+            Reasoning::High,
+            Reasoning::Xhigh,
+            Reasoning::Max,
+        ];
+        let recognized: Vec<_> = named
+            .into_iter()
+            .filter(|r| values.iter().any(|v| v.as_str() == Some(r.label())))
+            .collect();
+        if !recognized.is_empty() {
+            // A request above the model's ceiling uses its highest level. If a
+            // lower level is unavailable, choose the lowest advertised level.
+            let chosen = recognized
+                .iter()
+                .rev()
+                .find(|r| r.rank() <= requested.rank())
+                .unwrap_or(&recognized[0]);
+            return Some(json!(chosen.label()));
+        }
+        if requested != Reasoning::Off && values.contains(&json!(true)) {
+            return Some(json!(true));
+        }
+        return None;
+    }
+    if metadata["capabilities"]
+        .as_array()
+        .is_some_and(|caps| caps.iter().any(|c| c == "thinking"))
+    {
+        // Metadata-less older Ollama has no discoverable named levels; don't
+        // guess a string. Boolean is the documented generic control.
+        return Some(json!(requested != Reasoning::Off));
+    }
+    None
 }
 
 #[derive(Debug)]
@@ -73,6 +163,8 @@ pub struct Ollama {
     retries: u8,
     mode: ToolMode,
     allow_cloud: bool,
+    reasoning: Reasoning,
+    reasoning_metadata: RefCell<HashMap<String, Value>>,
     text_models: RefCell<HashSet<String>>,
 }
 
@@ -185,6 +277,8 @@ impl Ollama {
             retries,
             mode: ToolMode::Auto,
             allow_cloud: cloud,
+            reasoning: Reasoning::Default,
+            reasoning_metadata: RefCell::new(HashMap::new()),
             text_models: RefCell::new(HashSet::new()),
         })
     }
@@ -192,6 +286,68 @@ impl Ollama {
     pub fn with_mode(mut self, mode: ToolMode) -> Self {
         self.mode = mode;
         self
+    }
+    pub fn with_reasoning(mut self, effort: Reasoning) -> Self {
+        self.reasoning = effort;
+        self
+    }
+    pub fn set_reasoning(&mut self, effort: Reasoning) {
+        self.reasoning = effort;
+    }
+    fn apply_reasoning(&self, model: &str, body: &mut Value) -> Value {
+        let requested = self.reasoning;
+        let applied = if requested == Reasoning::Default {
+            None
+        } else if self.backend == Backend::Openai {
+            Some(json!(if requested == Reasoning::Off {
+                "none"
+            } else {
+                requested.label()
+            }))
+        } else {
+            if !self.reasoning_metadata.borrow().contains_key(model) {
+                // Show requests contain only the model name. An unsupported
+                // discovery endpoint does not prevent ordinary chat.
+                let info = match self.request("api/show", Some(&json!({"model":model}))) {
+                    Ok(info) => info,
+                    Err(_) => {
+                        eprintln!(
+                            "[reasoning] model capability discovery unavailable; using model default"
+                        );
+                        Value::Null
+                    }
+                };
+                self.reasoning_metadata
+                    .borrow_mut()
+                    .insert(model.to_owned(), info);
+            }
+            resolve_ollama_reasoning(requested, &self.reasoning_metadata.borrow()[model])
+        };
+        let field = if self.backend == Backend::Openai {
+            "reasoning_effort"
+        } else {
+            "think"
+        };
+        if let Some(value) = &applied {
+            body[field] = value.clone();
+        }
+        if requested != Reasoning::Default {
+            match &applied {
+                Some(Value::Bool(true)) => eprintln!(
+                    "[reasoning] requested {}; model supports thinking on/off only; enabled",
+                    requested.label()
+                ),
+                Some(v) => eprintln!(
+                    "[reasoning] requested {}; sent {field}={v}",
+                    requested.label()
+                ),
+                None => eprintln!(
+                    "[reasoning] requested {}; no matching advertised control; using model default",
+                    requested.label()
+                ),
+            }
+        }
+        json!({"requested":requested,"parameter":field,"sent":applied})
     }
     pub fn with_cloud(mut self, enabled: bool) -> Self {
         self.allow_cloud = enabled;
@@ -249,6 +405,11 @@ impl Ollama {
                 let request = match body {
                     Some(data) => self.client.post(url.clone()).json(data),
                     None => self.client.get(url.clone()),
+                };
+                let request = if path == "api/show" {
+                    request.timeout(Duration::from_secs(10))
+                } else {
+                    request
                 };
                 let request = if let Some(key) = &self.api_key {
                     request.bearer_auth(key)
@@ -366,9 +527,11 @@ fn normalize_openai(raw: Value) -> Result<Value> {
 impl Ollama {
     fn openai_chat(&self, model: &str, messages: &[Value], tools: &[Value]) -> Result<Value> {
         let mut body = json!({"model":model,"messages":openai_history(messages)?,"stream":false});
+        let reasoning = self.apply_reasoning(model, &mut body);
         if tools.is_empty() {
             let mut r = normalize_openai(self.request("chat/completions", Some(&body))?)?;
             r["bianka_protocol"] = json!("off");
+            r["bianka_reasoning"] = reasoning;
             return Ok(r);
         }
         if self.mode != ToolMode::Text
@@ -379,6 +542,7 @@ impl Ollama {
                 Ok(raw) => {
                     let mut r = normalize_openai(raw)?;
                     r["bianka_protocol"] = json!("native");
+                    r["bianka_reasoning"] = reasoning;
                     return Ok(r);
                 }
                 Err(e) if self.mode == ToolMode::Auto && tools_rejected(&e) => {
@@ -391,9 +555,11 @@ impl Ollama {
         body.as_object_mut().unwrap().remove("tools");
         body["messages"] = json!(compat::encode_history(messages, tools));
         body["response_format"] = json!({"type":"json_object"});
-        Ok(compat::normalize(normalize_openai(
+        let mut r = compat::normalize(normalize_openai(
             self.request("chat/completions", Some(&body))?,
-        )?))
+        )?);
+        r["bianka_reasoning"] = reasoning;
+        Ok(r)
     }
 }
 
@@ -410,12 +576,14 @@ impl Provider for Ollama {
             return self.openai_chat(model, messages, tools);
         }
         let mut body = json!({"model":model, "messages":messages, "stream":false});
+        let reasoning = self.apply_reasoning(model, &mut body);
         if let Some(ctx) = num_ctx {
             body["options"] = json!({"num_ctx": ctx});
         }
         if tools.is_empty() {
             let mut response = self.request("api/chat", Some(&body))?;
             response["bianka_protocol"] = json!("off");
+            response["bianka_reasoning"] = reasoning;
             return Ok(response);
         }
         let text_mode = self.mode == ToolMode::Text
@@ -425,6 +593,7 @@ impl Provider for Ollama {
             match self.request("api/chat", Some(&body)) {
                 Ok(mut response) => {
                     response["bianka_protocol"] = json!("native");
+                    response["bianka_reasoning"] = reasoning;
                     return Ok(response);
                 }
                 Err(error) if self.mode == ToolMode::Auto && tools_rejected(&error) => {
@@ -442,7 +611,9 @@ impl Provider for Ollama {
             .remove("tools");
         body["messages"] = json!(compat::encode_history(messages, tools));
         body["format"] = json!("json");
-        Ok(compat::normalize(self.request("api/chat", Some(&body))?))
+        let mut response = compat::normalize(self.request("api/chat", Some(&body))?);
+        response["bianka_reasoning"] = reasoning;
+        Ok(response)
     }
 }
 

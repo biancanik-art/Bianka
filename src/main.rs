@@ -2,7 +2,7 @@ mod interactive;
 use anyhow::{Context, Result, bail, ensure};
 use bianka::{
     engine::{console_text, run},
-    provider::{Backend, Ollama, ToolMode, validate_model_access},
+    provider::{Backend, Ollama, Reasoning, ToolMode, validate_model_access},
     session::{self, Settings, Status, Store},
     tools::Workspace,
 };
@@ -43,6 +43,9 @@ struct Cli {
     /// Allow unattended coding writes and fixed build/test tasks for this launch.
     #[arg(long, global = true)]
     auto: bool,
+    /// Optional reasoning effort; interactive /reasoning controls this too.
+    #[arg(long, global = true, value_enum)]
+    reasoning: Option<Reasoning>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -297,6 +300,7 @@ fn resume(
     extra_prompt: Option<String>,
     cloud: bool,
     auto: bool,
+    reasoning: Option<Reasoning>,
 ) -> Result<i32> {
     ensure!(
         (1..=1000).contains(&options.max_turns),
@@ -340,6 +344,10 @@ fn resume(
         session.settings.tool_mode = mode;
         overrides.insert("tool_mode".into(), json!(mode));
     }
+    if let Some(effort) = reasoning {
+        session.settings.reasoning = effort;
+        overrides.insert("reasoning".into(), json!(effort));
+    }
     let provider = Ollama::connect(
         session.settings.backend,
         &session.settings.endpoint,
@@ -348,6 +356,7 @@ fn resume(
         cloud,
     )?
     .with_mode(session.settings.tool_mode)
+    .with_reasoning(session.settings.reasoning)
     .with_cloud(cloud);
     if let Some(prompt) = extra_prompt {
         session
@@ -371,15 +380,16 @@ fn resume(
 
 fn real_main(cli: Cli) -> Result<i32> {
     let Some(command) = cli.command else {
-        return interactive::start(
-            cli.state_dir,
-            cli.model,
-            cli.workspace,
-            cli.endpoint,
-            cli.backend,
-            cli.cloud,
-            cli.auto,
-        );
+        return interactive::start(interactive::Startup {
+            state: cli.state_dir,
+            model: cli.model,
+            workspace: cli.workspace,
+            endpoint: cli.endpoint,
+            backend: cli.backend,
+            cloud: cli.cloud,
+            auto: cli.auto,
+            reasoning: cli.reasoning,
+        });
     };
     match command {
         Command::Models {
@@ -454,6 +464,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 cli.cloud,
             )?
             .with_mode(args.tool_mode)
+            .with_reasoning(cli.reasoning.unwrap_or_default())
             .with_cloud(cli.cloud);
             let prompt = args.prompt.load()?;
             let mut system = system_prompt(args.profile, !args.no_tools, allow_write, cli.auto);
@@ -472,6 +483,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 workspace: workspace.root().to_path_buf(),
                 profile: args.profile.name().into(),
                 num_ctx: args.num_ctx,
+                reasoning: cli.reasoning.unwrap_or_default(),
                 timeout_secs: args.timeout_secs,
                 retries: args.retries,
                 history_bytes: args.history_bytes,
@@ -488,11 +500,18 @@ fn real_main(cli: Cli) -> Result<i32> {
         }
         Command::Resume(options) => {
             let base = setup_state(cli.state_dir)?;
-            resume(&base, options, None, cli.cloud, cli.auto)
+            resume(&base, options, None, cli.cloud, cli.auto, cli.reasoning)
         }
         Command::Continue { options, prompt } => {
             let base = setup_state(cli.state_dir)?;
-            resume(&base, options, Some(prompt.load()?), cli.cloud, cli.auto)
+            resume(
+                &base,
+                options,
+                Some(prompt.load()?),
+                cli.cloud,
+                cli.auto,
+                cli.reasoning,
+            )
         }
         Command::Sessions => {
             let base = setup_state(cli.state_dir)?;
