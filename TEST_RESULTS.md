@@ -40,3 +40,10 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 - Formatting, Clippy, all-target Linux tests (**45 passed, 0 failed**) and Linux release build passed. Release executable reports `bianka 0.4.2`.
 - The verbatim artwork module, including the new Windows-only console API implementation, passed Windows-target Clippy (`x86_64-pc-windows-gnu`, warnings denied) in an isolated temporary Rust crate with its production dependencies. Full-project Windows cross-check could not finish because the environment lacks the MinGW C compiler required by native dependencies. Actual Windows rendering remains to be verified on a real Windows console.
 - Directly probes the Windows standard error console handle, enables VT output flags when supported and restores the original mode. On legacy consoles without VT, uses temporary native bright-magenta foreground attributes. Tests verify layout/color selection independently of cursor redraw. No changes to the Ollama provider, session or DFIR data.
+
+## v0.4.3 animated ASCII scenes
+
+- Formatting, Clippy, Linux all-target tests (**47 passed, 0 failed**) and Linux release build passed; release executable reports `bianka 0.4.3`.
+- All 42 named scenes (including Santa) produced at least three distinct poses; all poses remain four rows of printable ASCII, at most 28 columns. Tests verify a changing spinner and fixed-height redraw.
+- Linux pseudo-terminal mock inference lasting 13 seconds showed 33 frames, two different scene names, all four spinner states, 165 fuchsia foreground sequences and matching resets, cursor cleanup, uncolored subsequent answer, and no animation text in the provider request or session checkpoint.
+- The verbatim artwork module including Windows console support passed Windows-target Clippy (warnings denied) in the isolated temporary Windows-target crate. Actual Windows animation rendering still needs a real-console test; unknown/non-ANSI consoles retain the static fallback.

@@ -83,6 +83,11 @@ const FRAMES: &[Frame] = &[
         rows: ["      .---.", "      |***|", "   ___|   |", "  (_______|"],
     },
     Frame {
+        theme: ArtMode::Christmas,
+        name: "Santa",
+        rows: [r"       /\*", r"      /__\", "     (o  o)", "   o-[~~~]-o"],
+    },
+    Frame {
         theme: ArtMode::NewYear,
         name: "Fireworks",
         rows: [
@@ -414,6 +419,363 @@ const FRAMES: &[Frame] = &[
     },
 ];
 
+// Original animation poses. Keep the four-line canvas and a conservative
+// ASCII width so rendering never depends on Unicode character width.
+const TICK: Duration = Duration::from_millis(300);
+const SCENE_TICKS: usize = 28;
+fn animated_rows(frame: &Frame, tick: usize) -> [String; 4] {
+    let n = tick % 8;
+    let swaying = [0, 1, 2, 3, 3, 2, 1, 0][n];
+    let mut rows = frame.rows.map(str::to_owned);
+    match frame.name {
+        "Tree" => {
+            rows[0] = ["       *", "       +", "       *", "       #"][n % 4].into();
+            rows[1] = [r"      /@\", r"      /o\", r"      /*\", r"      /o\"][n % 4].into();
+            rows[2] = [r"     /o*o\", r"     /*o*\", r"     /@o@\", r"     /o@o\"][n % 4].into();
+        }
+        "Present" => {
+            rows[0] = [r"      \ /", r"     _\/_", r"     /  \", r"      \ /"][n % 4].into();
+        }
+        "Ornament" => {
+            for row in &mut rows {
+                *row = format!("{}{}", " ".repeat(swaying), row);
+            }
+            rows[2] = format!(
+                "{}{}",
+                " ".repeat(swaying),
+                ["     ( * )", "     ( + )", "     ( o )"][n % 3]
+            );
+        }
+        "Reindeer" => {
+            if n == 4 || n == 5 {
+                rows[2] = "    ( - - )".into();
+            }
+            rows[3] = [r"     \_v_/", r"     \_o_/", r"     \_v_/"][n % 3].into();
+        }
+        "Stocking" => {
+            rows[1] = ["      |***|", "      |+*+|", "      |o*o|"][n % 3].into();
+        }
+        "Santa" => {
+            rows[2] = if n == 4 { "     (-  -)" } else { "     (o  o)" }.into();
+            rows[3] = [
+                r"   o-[~~~]-o",
+                r"   o\[~~~]-o",
+                r"   o^[~~~]-o",
+                r"   o/[~~~]-o",
+            ][n % 4]
+                .into();
+        }
+        "Fireworks" => {
+            let poses = [
+                ["", "", "       ^", "       |"],
+                ["", "       ^", "       |", "       ."],
+                ["       *", "       |", "       .", ""],
+                [r"     \ | /", "      -+-", r"     / | \", ""],
+                [r"   . \ | / .", "   --  *  --", r"   . / | \ .", "       ."],
+                [
+                    r"  *  .   .  *",
+                    "    .  +  .",
+                    r"  .  /  \  .",
+                    "    *     *",
+                ],
+                ["  .         .", "     *   *", "   .       .", "      . ."],
+                ["", "    .     .", "       .", "       ."],
+            ];
+            rows = poses[n].map(str::to_owned);
+        }
+        "Midnight" => {
+            rows[1] = [r"    .-|-. ", r"    .-/-.", r"    .-\-.", r"    .-|-."][n % 4].into();
+            rows[2] = [
+                " 9 (  +  ) 3",
+                " 9 (  +/ ) 3",
+                " 9 (  +- ) 3",
+                " 9 (  +  ) 3",
+            ][n % 4]
+                .into();
+        }
+        "Celebration" => {
+            rows[0] = [
+                "    .   *  .",
+                "    *   .  *",
+                "   .   +    .",
+                "    +  .   +",
+            ][n % 4]
+                .into();
+        }
+        "Snowman" => {
+            rows[1] = if n == 4 { "      (-.-)" } else { "      (o.o)" }.into();
+            rows[2] = [r"     /( : )\", r"     \( : )/", r"     /( : )\"][n % 3].into();
+        }
+        "Snowflakes" => {
+            rows[0] = [r"   \ | /", "      +", r"     \|/"][n % 3].into();
+            rows[1] = ["   --*--", "    -* -", "    --*--"][n % 3].into();
+        }
+        "Snow cabin" => {
+            rows[3] = ["    | [] |___", "    | ## |___", "    | [] |___"][n % 3].into();
+        }
+        "Flowers" => {
+            rows[0] = ["    @     @", "     @   @", "    *     *", "     @   @"][n % 4].into();
+            rows[1] = [
+                r"   \|/   \|/",
+                r"    /|   |\",
+                r"   \|/   \|/",
+                r"    /|   |\",
+            ][n % 4]
+                .into();
+        }
+        "Butterfly" => {
+            rows = [
+                [
+                    r"    .-. .-.",
+                    r"    \  Y  /",
+                    r"    /  |  \",
+                    r"    `-' `-'",
+                ],
+                [r"     . .", r"      \Y/", r"      /|\", r"     ' '"],
+                [r"       |", r"       Y", r"      /|\", r"       |"],
+                [r"     . .", r"      \Y/", r"      /|\", r"     ' '"],
+            ][n % 4]
+                .map(str::to_owned);
+            for row in &mut rows {
+                *row = format!("{}{}", " ".repeat(swaying), row);
+            }
+        }
+        "Seedling" => {
+            rows[0] = ["       .-.", "      .-.", "       .-.", "        .-."][n % 4].into();
+            rows[1] = ["   .--'  /", "    .-'  /", "   .--'  /", "    .--'  /"][n % 4].into();
+        }
+        "Sunrise" => {
+            rows[0] = [r"      \ | /", r"      \ * /", r"        *", r"      \ | /"][n % 4].into();
+            rows[3] = ["    ~ ~ ~ ~", "     ~ ~ ~ ~", "   ~ ~ ~ ~ ", "    ~ ~ ~ ~"][n % 4].into();
+        }
+        "Snail" => {
+            for row in &mut rows {
+                *row = format!("{}{}", " ".repeat(n), row);
+            }
+            if n % 2 == 1 {
+                rows[2] = format!("{}{}", " ".repeat(n), r"  (o') `-'");
+            }
+        }
+        "Sailboat" | "Penguin" | "Satellite" => {
+            for row in &mut rows {
+                *row = format!("{}{}", " ".repeat(swaying), row);
+            }
+        }
+        "Falling leaves" => {
+            rows[1] = [r"    /o o\  .", r"    /o o\", r"    /o o\  o"][n % 3].into();
+        }
+        "Mushroom" => {
+            rows[1] = ["     .'o o`.", "     .'* *`.", "     .'o o`."][n % 3].into();
+        }
+        "Cat" => {
+            if n == 4 || n == 5 {
+                rows[1] = "     (-.-)".into();
+            }
+            rows[3] = [
+                r"     (___)~~",
+                r"     (___)~^",
+                r"     (___)~\",
+                r"     (___)~~",
+            ][n % 4]
+                .into();
+        }
+        "Fox" => {
+            rows[2] = if n == 4 {
+                r"    \ -   - /"
+            } else {
+                r"    \ o   o /"
+            }
+            .into();
+            rows[3] = [r"     \__v__/", r"     \__o__/", r"     \__v__/"][n % 3].into();
+        }
+        "Rabbit" => {
+            rows[0] = [
+                r"      (\ /)",
+                r"      (| /)",
+                r"      (\ |)",
+                r"      (\ /)",
+            ][n % 4]
+                .into();
+            rows[1] = if n == 4 {
+                "      ( - -)"
+            } else {
+                "      ( . .)"
+            }
+            .into();
+        }
+        "Owl" => {
+            rows[1] = if n == 4 || n == 5 {
+                "     (-,-)"
+            } else {
+                "     (O,O)"
+            }
+            .into();
+            rows[2] = ["     ( v )", "     ( ^ )", "     ( v )"][n % 3].into();
+        }
+        "Whale" => {
+            rows[0] = ["", "          .", "        . | .", r"       \ .|. /"][n % 4].into();
+            rows[3] = ["   ~~~`----'~~", "  ~~~~`----'~", "    ~~`----'~~~"][n % 3].into();
+        }
+        "Monkey" => {
+            rows[1] = if n == 4 { "    (o - o)" } else { "    (o o o)" }.into();
+            rows[3] = [
+                r"     /| |\~~",
+                r"     /| |\~^",
+                r"     /| |\~\",
+                r"     /| |\~~",
+            ][n % 4]
+                .into();
+        }
+        "Coffee break" => {
+            rows[0] = ["      ) )", "     ( (", "       ) )", "      ( ("][n % 4].into();
+            rows[1] = ["     ( (", "      ) )", "     ( (", "      ) )"][n % 4].into();
+        }
+        "Heart" => {
+            if n % 4 <= 1 {
+                rows =
+                    ["      *   *", "     *** ***", "      *****", "        *"].map(str::to_owned);
+            }
+        }
+        "Little robot" => {
+            rows[1] = if n == 4 {
+                "     | - - |"
+            } else {
+                "     | o o |"
+            }
+            .into();
+            rows[2] = [
+                "    -|  _  |-",
+                r"    \|  _  |/",
+                r"    /|  _  |\",
+                "    -|  _  |-",
+            ][n % 4]
+                .into();
+        }
+        "Book" => {
+            rows[1] = [
+                r"   /  \  /  \",
+                r"   / |--/   \",
+                r"   /  |/    \",
+                r"   /  \  /  \",
+            ][n % 4]
+                .into();
+        }
+        "Music" => {
+            rows[3] = ["    ~  ~  ~", "     ~  ~  ~", "   ~  ~  ~", "    ~  ~  ~"][n % 4].into();
+        }
+        "Earth" => {
+            rows[1] = [
+                r"     /~~  ~\",
+                r"     / ~~~ \",
+                r"     /  ~~~\",
+                r"     /~   ~\",
+            ][n % 4]
+                .into();
+            rows[2] = [
+                "    |  ~~   |",
+                "    |   ~~  |",
+                "    |    ~~ |",
+                "    |~~     |",
+            ][n % 4]
+                .into();
+        }
+        "Mountain" => {
+            rows[0] = [r"   .    /\", r"    .   /\", r"     .  /\", r"      . /\"][n % 4].into();
+        }
+        "Forest" => {
+            rows[0] = [
+                r"    /\   /\",
+                r"   /\    /\",
+                r"    /\    /\",
+                r"    /\   /\",
+            ][n % 4]
+                .into();
+        }
+        "Waterfall" => {
+            rows[1] = [r"      \|||", r"      \:||", r"      \|:|", r"      \||:"][n % 4].into();
+            rows[2] = ["       |||", "       ||:", "       :||", "       |:|"][n % 4].into();
+            rows[3] = ["   ~~~~|||~~~", "    ~~~|||~~~~", "   ~~~~|||~~~"][n % 3].into();
+        }
+        "Rocket" => {
+            for row in &mut rows {
+                *row = format!("{}{}", " ".repeat(swaying / 2), row);
+            }
+            rows[3] = format!(
+                "{}{}",
+                " ".repeat(swaying / 2),
+                ["       vvv", "       VVV", "      v V v", "       .V."][n % 4]
+            );
+        }
+        "Saturn" => {
+            rows[3] = [
+                "   *",
+                "     *",
+                "       *",
+                "         *",
+                "           *",
+                "         *",
+                "       *",
+                "     *",
+            ][n]
+                .into();
+        }
+        "Moon" => {
+            rows[0] = [
+                " *      .--.",
+                "   +    .--.",
+                "     *  .--.",
+                "   .    .--.",
+            ][n % 4]
+                .into();
+        }
+        "Comet" => {
+            let trail = [r"\\\*", r"---*", r"~~~*", r"...*"][n % 4];
+            rows = std::array::from_fn(|r| {
+                if r == n % 4 {
+                    format!("{}{}", " ".repeat(2 + 3 * n), trail)
+                } else {
+                    String::new()
+                }
+            });
+        }
+        "Galaxy" => {
+            rows[0] = [
+                "    *   .  *",
+                "    .   *  .",
+                "    +   .  +",
+                "    .   +  .",
+            ][n % 4]
+                .into();
+            rows[2] = [
+                "   ( . * . )",
+                "   ( * . * )",
+                "   ( + * + )",
+                "   ( . + . )",
+            ][n % 4]
+                .into();
+        }
+        _ => {}
+    }
+    // A small independently moving particle: snow, confetti, pollen, a
+    // drifting leaf, bubble or star. It never overwrites the drawing.
+    if frame.name != "Fireworks" && frame.name != "Comet" {
+        let row = n % 4;
+        let column = 20 + (n / 2) % 4;
+        let particle = match frame.theme {
+            ArtMode::Christmas | ArtMode::Winter => '*',
+            ArtMode::NewYear | ArtMode::Space => '+',
+            ArtMode::Autumn => 'o',
+            ArtMode::Summer | ArtMode::Earth => '~',
+            _ => '.',
+        };
+        if rows[row].len() <= column {
+            rows[row].push_str(&" ".repeat(column - rows[row].len()));
+            rows[row].push(particle);
+        }
+    }
+    rows
+}
+
 fn seasonal(month: u32, day: u32) -> &'static [ArtMode] {
     use ArtMode::*;
     match (month, day) {
@@ -597,29 +959,33 @@ fn draw(
     elapsed: u64,
     redraw: bool,
     color: &str,
+    tick: usize,
 ) -> io::Result<()> {
+    let mut buffer = Vec::with_capacity(256);
     if redraw {
-        write!(out, "\x1b[{ROWS}A\r")?;
+        write!(buffer, "\x1b[{ROWS}A\r")?;
     }
     let reset = if color.is_empty() {
         ""
     } else {
         RESET_FOREGROUND
     };
-    for row in &frame.rows {
+    for row in animated_rows(frame, tick) {
         if redraw {
-            write!(out, "\r\x1b[2K")?;
+            write!(buffer, "\r\x1b[2K")?;
         }
-        writeln!(out, "{color}{row}{reset}")?;
+        writeln!(buffer, "{color}{row}{reset}")?;
     }
     if redraw {
-        write!(out, "\r\x1b[2K")?;
+        write!(buffer, "\r\x1b[2K")?;
     }
+    let spinner = ['|', '/', '-', '\\'][tick % 4];
     writeln!(
-        out,
-        "{color}Waiting for model: {elapsed}s | {}{reset}",
+        buffer,
+        "{color}Waiting for model: {elapsed}s | {} {spinner}{reset}",
         frame.name
     )?;
+    out.write_all(&buffer)?;
     out.flush()
 }
 fn clear(out: &mut impl Write) -> io::Result<()> {
@@ -665,6 +1031,7 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
     let color = waiting_color(ansi, truecolor_hint(&term), enabled);
     let begin = Instant::now();
     let mut last = None;
+    let mut tick = 0usize;
     let mut painted = false;
     let mut delay = if layout == Layout::None {
         Duration::from_secs(15)
@@ -682,20 +1049,26 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
             None
         };
         if layout != Layout::None && (!painted || layout == Layout::InPlace) {
-            let now = Local::now();
-            let idx = choose(mode, now.month(), now.day(), last, random());
+            // Select a new scene only after a complete animation interval.
+            // Advance pose on every tick; no scrollback spam on ANSI terminals.
+            if tick.is_multiple_of(SCENE_TICKS) || last.is_none() {
+                let now = Local::now();
+                last = Some(choose(mode, now.month(), now.day(), last, random()));
+            }
+            let idx = last.expect("at least one scene selected");
             if draw(
                 &mut io::stderr().lock(),
                 &FRAMES[idx],
                 seconds,
                 painted && layout == Layout::InPlace,
                 color,
+                tick % SCENE_TICKS,
             )
             .is_err()
             {
                 break;
             }
-            last = Some(idx);
+            tick = tick.wrapping_add(1);
             painted = true;
         } else {
             let reset = if color.is_empty() {
@@ -705,7 +1078,11 @@ pub fn heartbeat(stop: Receiver<()>, mode: ArtMode, inference: bool) {
             };
             eprintln!("{color}[provider] waiting: {seconds}s{reset}");
         }
-        delay = Duration::from_secs(if layout == Layout::InPlace { 7 } else { 15 });
+        delay = if layout == Layout::InPlace {
+            TICK
+        } else {
+            Duration::from_secs(15)
+        };
     }
     if painted && layout == Layout::InPlace {
         let _ = clear(&mut io::stderr().lock());
@@ -743,6 +1120,36 @@ mod tests {
         }
     }
     #[test]
+    fn every_scene_moves_and_stays_within_the_ascii_canvas() {
+        for frame in FRAMES {
+            let poses: std::collections::HashSet<_> = (0..SCENE_TICKS)
+                .map(|tick| animated_rows(frame, tick))
+                .collect();
+            assert!(poses.len() >= 3, "static scene: {}", frame.name);
+            for pose in poses {
+                assert!(
+                    pose.iter()
+                        .all(|row| row.len() <= 28 && row.bytes().all(|b| (32..=126).contains(&b))),
+                    "unsafe or oversize drawing: {}",
+                    frame.name
+                );
+            }
+        }
+    }
+    #[test]
+    fn spinner_and_scene_pose_change_without_extra_rows() {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        draw(&mut a, &FRAMES[0], 3, false, FUCHSIA, 0).unwrap();
+        draw(&mut b, &FRAMES[0], 3, true, FUCHSIA, 1).unwrap();
+        assert_ne!(a, b);
+        assert!(String::from_utf8_lossy(&a).contains("Tree |"));
+        assert!(String::from_utf8_lossy(&b).contains("Tree /"));
+        assert_eq!(a.iter().filter(|&&c| c == b'\n').count(), ROWS);
+        assert_eq!(b.iter().filter(|&&c| c == b'\n').count(), ROWS);
+        assert!(b.starts_with(b"\x1b[5A\r"));
+    }
+    #[test]
     fn calendar_bias_and_nonrepeat() {
         assert_eq!(
             seasonal(12, 28),
@@ -762,12 +1169,12 @@ mod tests {
         for color in [FUCHSIA, BRIGHT_MAGENTA] {
             for redraw in [false, true] {
                 let mut out = Vec::new();
-                draw(&mut out, &FRAMES[0], 3, redraw, color).unwrap();
+                draw(&mut out, &FRAMES[0], 3, redraw, color, 0).unwrap();
                 let text = String::from_utf8(out).unwrap();
                 assert_eq!(text.matches(color).count(), ROWS);
                 assert_eq!(text.matches(RESET_FOREGROUND).count(), ROWS);
                 assert!(text.contains(&format!(
-                    "{color}Waiting for model: 3s | Tree{RESET_FOREGROUND}"
+                    "{color}Waiting for model: 3s | Tree |{RESET_FOREGROUND}"
                 )));
                 assert!(text.lines().all(|line| line.ends_with(RESET_FOREGROUND)));
             }
@@ -789,11 +1196,11 @@ mod tests {
     #[test]
     fn fixed_height_frame_and_cleanup() {
         let mut b = Vec::new();
-        draw(&mut b, &FRAMES[0], 3, false, "").unwrap();
+        draw(&mut b, &FRAMES[0], 3, false, "", 0).unwrap();
         assert_eq!(b.iter().filter(|&&c| c == b'\n').count(), ROWS);
         assert!(!b.contains(&27));
         b.clear();
-        draw(&mut b, &FRAMES[1], 10, true, FUCHSIA).unwrap();
+        draw(&mut b, &FRAMES[1], 10, true, FUCHSIA, 1).unwrap();
         assert!(b.starts_with(b"\x1b[5A\r"));
         b.clear();
         clear(&mut b).unwrap();
