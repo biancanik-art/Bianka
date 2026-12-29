@@ -876,3 +876,50 @@ fn model_executes_in_container_only_when_authorized() {
         }
     }
 }
+
+#[test]
+#[cfg(unix)]
+fn local_codex_is_operator_only_and_requires_auto() {
+    use std::{os::unix::fs::PermissionsExt, process::Stdio};
+    let t = tempdir().unwrap();
+    let workspace = t.path().join("project");
+    fs::create_dir(&workspace).unwrap();
+    let exe = t.path().join("codex");
+    fs::write(
+        &exe,
+        r#"#!/bin/sh
+[ -z "$OPENAI_API_KEY" ] || exit 1
+[ "$OLLAMA_HOST" = "http://127.0.0.1:11434" ] || exit 2
+echo "$@" >> invocation
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    let (endpoint, _, handle) = server(vec![(200, json!({"models":[{"name":"fixture"}]}))]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .env("PATH", t.path())
+        .env("OPENAI_API_KEY", "synthetic")
+        .arg("--state-dir")
+        .arg(t.path().join("state"))
+        .arg("--workspace")
+        .arg(&workspace)
+        .args(["--endpoint", &endpoint, "--model", "fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/codex local\n/profile coding\n/auto on\n/codex local\n/exit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    handle.join().unwrap();
+    let args = fs::read_to_string(workspace.join("invocation")).unwrap();
+    assert_eq!(args.lines().count(), 1);
+    assert!(args.contains("--sandbox workspace-write --ask-for-approval never"));
+    assert!(args.contains("--oss --local-provider ollama --model fixture"));
+}

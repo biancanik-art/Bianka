@@ -198,6 +198,7 @@ fn help() {
   /cloud <on|off>      Authorize cloud inference for this launch
   /kdft [absolute path]  Locate or select the trusted partition reader for this launch
   /codex login|status    Sign in through the native Codex CLI
+  /codex local          Launch Codex with the selected local Ollama model
   /codex [task]          Launch Codex in a trusted cloud coding workspace
   /mcp                 Manage trusted local tools in coding mode
   /provider <ollama|openai|claude|gemini|zen|openai URL>  Switch API backend (cloud requires opt-in)
@@ -573,11 +574,18 @@ impl Chat {
                 );
             }
             "/codex" => {
-                let enabled = self.cloud
-                    && self.cfg.profile == "coding"
-                    && self.allow_tasks
-                    && self.allow_write;
-                bianka::terminal::codex(&self.workspace, arg, enabled)?;
+                let coding = self.cfg.profile == "coding" && self.allow_tasks && self.allow_write;
+                let local = if arg == "local" {
+                    ensure!(
+                        !self.cloud && self.cfg.backend == Backend::Ollama,
+                        "use /cloud off and select an installed Ollama model"
+                    );
+                    Some(self.model().context("select a local model first")?)
+                } else {
+                    None
+                };
+                let enabled = coding && (self.cloud || local.is_some());
+                bianka::terminal::codex(&self.workspace, arg, enabled, local)?;
             }
             "/mcp" => {
                 if arg == "off" {

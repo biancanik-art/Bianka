@@ -143,7 +143,7 @@ pub fn execute(root: &Path, args: &Value) -> Value {
     run(root, args).unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")}))
 }
 
-pub fn codex(root: &Path, arg: &str, authorized: bool) -> Result<()> {
+pub fn codex(root: &Path, arg: &str, authorized: bool, local: Option<&str>) -> Result<()> {
     let path = executable("codex", root).context("Install the native Codex CLI on PATH")?;
     let mut child = Command::new(&path);
     child
@@ -159,7 +159,7 @@ pub fn codex(root: &Path, arg: &str, authorized: bool) -> Result<()> {
         prompt => {
             ensure!(
                 authorized,
-                "select a trusted coding workspace, then /auto on and /cloud on before launching Codex"
+                "use /profile coding and /auto on, then /codex local or enable /cloud on for hosted Codex"
             );
             child.current_dir(root).args([
                 "--sandbox",
@@ -167,7 +167,11 @@ pub fn codex(root: &Path, arg: &str, authorized: bool) -> Result<()> {
                 "--ask-for-approval",
                 "never",
             ]);
-            if !prompt.is_empty() {
+            if let Some(model) = local {
+                crate::provider::validate_model_access(model, false)?;
+                child.env("OLLAMA_HOST", "http://127.0.0.1:11434");
+                child.args(["--oss", "--local-provider", "ollama", "--model", model]);
+            } else if !prompt.is_empty() {
                 child.arg("--").arg(prompt);
             }
         }
