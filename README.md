@@ -1,6 +1,36 @@
-# Bianka 0.5.0
+# Bianka 0.6.0
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
+
+## Unattended coding
+
+From a trusted project directory, launch `bianka --auto`. Select an installed Ollama model with `/models`. Inside an existing conversation choose `/workspace C:\projects\example` first, then `/profile coding` and `/auto on`. Check `/status` and `/tools`. A profile or workspace change clears write and task permissions. `/protocol auto` only controls tool calling compatibility.
+
+### Bianka with Ollama
+
+For `run_shell`, first install and start Docker with local Linux containers. In PowerShell, prepare a trusted image once.
+
+```powershell
+docker pull alpine:3.22
+bianka --auto
+```
+
+Ask Bianka to run a command, check its exit status, edit files and rerun tests. For example, ask it to create a test script and run it using `run_shell`. For Python or Rust, preinstall an image containing the required dependencies and set BIANKA_IMAGE to its local name before starting Bianka. Alpine alone supplies a basic POSIX shell. Use a local Docker context only.
+
+Each command runs in a new container. The entire project at /work is writable, including Git metadata. Shell edits can overwrite or delete files without the hash checks used by write_file. Keep secrets, live sockets, other mounts and evidence outside the project. Containers get no network, no host environment passthrough, a read-only root filesystem, a temporary /tmp, 2 CPUs, 2 GiB of RAM and 256 processes. Each stream returns at most 16 KiB. After five minutes Bianka attempts container removal. Verify the reported container ID and project state after a timeout or interruption. Only project files persist between successful runs. Host run_task recipes remain separate and may run trusted project code outside Docker.
+
+### Optional Codex handoff
+
+Install the native Codex CLI on PATH outside the project. On Windows the launcher expects codex.exe. After starting Bianka with --auto, use either option below.
+
+- `/codex local` opens Codex with the selected model on Ollama at 127.0.0.1:11434. Keep cloud off. Model compatibility varies.
+- `/codex login` starts the official sign-in. Check `/codex status`, then authorize cloud for this project with `/cloud on` and enter `/codex` or `/codex fix the failing tests`.
+
+The CLI runs in the foreground with workspace-write sandboxing and the never approval policy. It uses its own settings, integrations, account limits and transcript. Review those settings before use. Local model selection is not network isolation. Bianka does not import Codex conversations or credentials. Exit Codex to return to Bianka. These launches do not require Docker.
+
+### Evidence
+
+Keep the evidence workspace in the read-only DFIR profile. Use `/kdft` to select the sibling or PATH executable, or `/kdft C:\Tools\kdft.exe` to select an installed trusted binary for this launch. This selection overrides environment defaults. Then run `/partitions disk.E01`. No model, auto mode or container required.
 
 ## Local evidence review
 
@@ -121,7 +151,7 @@ Read-only DFIR and general tools already run without per-call confirmation. In a
 /auto on
 ```
 
-Or launch from the trusted workspace with `bianka --auto`. This authorizes hash-guarded workspace file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. Auto mode grants no MCP access. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
+Or launch from the trusted workspace with `bianka --auto`. This authorizes the writable Docker shell described above, hash-guarded file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. Auto mode grants no MCP access. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
 
 For noninteractive work on a Linux VM, keep the command running in a terminal multiplexer such as `tmux`, or a supervised job. For example, from a trusted source folder:
 
@@ -188,7 +218,7 @@ This illustration is not captured output from a real model. Model names are disc
 | `/models` | Refresh models, show sizes if reported, and enter number/name selection. |
 | `/cloud on`, `/cloud off` | Grant/revoke cloud permission during this launch. |
 | `/provider ollama`, `/provider openai URL` | Switch inference backend. |
-| `/auto on`, `/auto off` | Grant/revoke unattended coding edits and fixed registered tasks. |
+| `/auto on`, `/auto off` | Grant/revoke unattended edits, Docker shell and fixed registered tasks. |
 | `/turns 100` | Configure per-run model turn budget. |
 | `/model` or `/model 1 high` | Select model by number or exact tag, optionally with reasoning effort; remembered. |
 | `/reasoning` or `/reasoning high` | Menu/direct reasoning selection for the current model; saved per model. |
@@ -239,6 +269,7 @@ API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/
 | `search_text` | Recursive literal/Rust regex search in UTF-8 logs and `.gz`; matches, relative paths, lines, byte offsets and coverage counters. |
 | `sha256_file` | Streams SHA-256 over exact on-disk bytes. |
 | `write_file` | Only in coding mode with explicit write permission; creates or hash-guarded replaces a UTF-8 file. |
+| `run_shell` | Coding auto only. Executes scripts in a fresh offline Linux container. |
 | `run_task` | Only in explicitly enabled coding auto mode; fixed git status/diff and Cargo check/test recipes. |
 
 Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
