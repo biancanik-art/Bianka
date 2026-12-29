@@ -61,7 +61,7 @@ pub fn definitions(allow_write: bool) -> Vec<Value> {
         ),
         function(
             "partition_table",
-            "Read partition layout from a RAW disk image or segmented E01 using configured read-only Sleuth Kit mmls. Never decode E01 using read_file. Requires a trusted BIANKA_MMLS executable.",
+            "Read partition layout from a RAW disk image or segmented E01 using KDFT or Sleuth Kit. Supply first segment only. Null partition number means whole-image filesystem. Never use read_file for E01.",
             &["path"],
             json!({"path":str_prop("Workspace-relative first E01 segment or single RAW image")}),
         ),

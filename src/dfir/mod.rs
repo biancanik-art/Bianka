@@ -1,5 +1,6 @@
 //! Offline forensic artifact adapters and UTC timeline export. Source files are
 //! opened read-only; generated reports belong in the harness state directory.
+mod analysis;
 pub(crate) mod disk;
 mod ntfs;
 mod timeline;
@@ -321,7 +322,15 @@ fn infer(path: &Path) -> Option<Format> {
         Some(Format::Csv)
     } else if name.ends_with(".jsonl") || name.ends_with(".ndjson") {
         Some(Format::Jsonl)
-    } else if name.ends_with(".log") || name.ends_with(".txt") {
+    } else if name.ends_with(".log")
+        || name.ends_with(".txt")
+        || matches!(name, "syslog" | "messages" | "secure" | "auth" | "access_log" | "error_log")
+        || name.rsplit_once('.').is_some_and(|(base, suffix)| {
+            (base.ends_with(".log") || matches!(base, "syslog" | "messages" | "secure"))
+                && !suffix.is_empty()
+                && suffix.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
         Some(Format::Text)
     } else {
         None
@@ -338,6 +347,10 @@ fn scan(
         "max scan records must be 1..{MAX_SCAN}"
     );
     let file = workspace.regular(&source.path)?;
+    ensure!(
+        !disk::is_disk_image(&file),
+        "Use partition_table for disk images"
+    );
     let mut source = source.clone();
     if source.format == Format::Auto {
         source.format =
@@ -880,6 +893,10 @@ pub fn definitions() -> Vec<Value> {
     }
     defs.push(func("normalize_timestamp","Normalize an explicit timestamp to UTC; never infer a missing zone or epoch unit",json!({"value":{"type":"string"},"format":{"type":"string"},"utc_offset":{"type":"string"},"year":{"type":"integer"}}),json!(["value"])));
     defs.push(func("build_timeline","Parse and sort multiple artifacts into UTC CSV and JSONL in private session outputs outside evidence; undated events counted separately",json!({"sources":{"type":"array","items":source_schema()},"from":{"type":"string"},"to":{"type":"string"},"query":{"type":"string"},"max_files":{"type":"integer"},"max_records_per_file":{"type":"integer"},"max_events":{"type":"integer"}}),json!(["sources"])));
+    let mut analysis = defs.last().expect("timeline definition").clone();
+    analysis["function"]["name"] = json!("analyze_logs");
+    analysis["function"]["description"] = json!("Build a UTC timeline and cross-source evidence report from raw logs. Supply sources, e.g. [{\"path\":\".\"}]. Report incomplete coverage and verify leads at their source locators.");
+    defs.push(analysis);
     defs
 }
 pub fn handles(name: &str) -> bool {
@@ -891,6 +908,7 @@ pub fn handles(name: &str) -> bool {
             | "parse_usn"
             | "parse_log"
             | "normalize_timestamp"
+            | "analyze_logs"
             | "build_timeline"
     )
 }
@@ -913,7 +931,8 @@ pub fn execute(
                 json!({"ok":true,"original":a.value,"timestamp_utc":utc_string(t),"format":a.format,"source_utc_offset":a.utc_offset,"year":a.year}),
             )
         }
-        "build_timeline" => timeline::build(
+        "analyze_logs" | "build_timeline" => timeline::build(
+            name == "analyze_logs",
             workspace,
             args,
             output.context(

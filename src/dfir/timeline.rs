@@ -256,7 +256,12 @@ fn discover(
     }
     Ok((selected, skipped + refused.get(), false))
 }
-pub(super) fn build(workspace: &Workspace, args: &Value, output: &Path) -> Result<Value> {
+pub(super) fn build(
+    analyze: bool,
+    workspace: &Workspace,
+    args: &Value,
+    output: &Path,
+) -> Result<Value> {
     let a: Args = serde_json::from_value(args.clone())?;
     ensure!(
         !a.sources.is_empty() && a.sources.len() <= 1000,
@@ -385,7 +390,11 @@ pub(super) fn build(workspace: &Workspace, args: &Value, output: &Path) -> Resul
         "detail_truncated",
     ])?;
     let mut jsonl = BufWriter::new(File::create(&json_path)?);
+    let mut analysis = analyze.then(super::analysis::Analysis::default);
     let exported = merge(&runs, |e| {
+        if let Some(report) = &mut analysis {
+            report.observe(&e);
+        }
         let timestamp = utc_string(e.timestamp_utc.context("missing sort timestamp")?);
         csv.write_record([
             timestamp,
@@ -420,10 +429,25 @@ pub(super) fn build(workspace: &Workspace, args: &Value, output: &Path) -> Resul
     )?;
     manifest_writer.flush()?;
     drop(manifest_writer);
+    let findings = analysis
+        .map(|report| report.finish(dir.path(), &summary))
+        .transpose()?;
     let kept = dir.keep();
     let csv_path = kept.join("timeline.csv");
     let json_path = kept.join("timeline.jsonl");
     let undated_path = kept.join("undated.jsonl");
+    if let Some(findings) = findings {
+        return Ok(json!({
+            "ok":dated+undated>0,
+            "summary":summary,
+            "coverage_complete":complete,
+            "analysis":findings,
+            "outputs":{"directory":kept,"report":kept.join("analysis.txt"),
+            "analysis":kept.join("analysis.json"),"csv":csv_path,"jsonl":json_path,
+            "undated":undated_path,"coverage":kept.join("coverage.json")},
+            "discovery_diagnostics":discovery_errors.iter().take(3).collect::<Vec<_>>()
+        }));
+    }
     Ok(
         json!({"ok":dated+undated>0||complete,"summary":summary,"coverage_complete":complete,"outputs":{"csv":csv_path,"jsonl":json_path,"undated":undated_path,"coverage":kept.join("coverage.json")},"source_previews":report_preview,"discovery_diagnostics":discovery_errors,"note":"Use coverage.json for complete source diagnostics. JSONL preserves raw evidence fields; undated events are not assigned invented time."}),
     )

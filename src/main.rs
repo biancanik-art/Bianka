@@ -416,7 +416,7 @@ fn real_main(cli: Cli) -> Result<i32> {
                 serde_json::from_str(&args).context("--args must contain a JSON object")?;
             ensure!(parsed.is_object(), "--args must contain a JSON object");
             let workspace = Workspace::new(&workspace, false)?;
-            let value = if name == "build_timeline" {
+            let value = if matches!(name.as_str(), "build_timeline" | "analyze_logs") {
                 let state = cli.state_dir.map_or_else(home_state, Ok)?;
                 check_state_outside_workspace(&state, workspace.root())?;
                 let base = session::init_base(&state)?;

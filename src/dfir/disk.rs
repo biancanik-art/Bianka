@@ -1,4 +1,4 @@
-//! Bounded, read-only partition layout using an operator-configured Sleuth Kit.
+//! Bounded, read-only partition layout using KDFT or operator-configured Sleuth Kit.
 use crate::tools::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -99,20 +99,34 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
     let args: Args =
         serde_json::from_value(arguments.clone()).context("invalid image arguments")?;
     let (format, files) = image_files(workspace, &args.path)?;
-    let executable =
-        PathBuf::from(std::env::var_os("BIANKA_MMLS").context(
-            "Install EWF-enabled Sleuth Kit and set BIANKA_MMLS to the absolute mmls path",
-        )?);
-    ensure!(executable.is_absolute(), "BIANKA_MMLS must be absolute");
+    let sibling = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "kdft.exe"
+    } else {
+        "kdft"
+    });
+    let mmls = std::env::var_os("BIANKA_MMLS");
+    let kdft = std::env::var_os("BIANKA_KDFT")
+        .map(PathBuf::from)
+        .or_else(|| (mmls.is_none() && sibling.is_file()).then_some(sibling));
+    let use_kdft = kdft.is_some();
+    let executable = kdft.or_else(|| mmls.map(PathBuf::from)).context(
+        "Install kdft next to Bianka or set BIANKA_KDFT or BIANKA_MMLS to a trusted absolute path",
+    )?;
+    ensure!(executable.is_absolute(), "parser path must be absolute");
     let executable = executable.canonicalize()?;
     ensure!(
         executable.is_file() && !executable.starts_with(workspace.root()),
-        "trusted mmls must be a regular executable outside evidence workspace"
+        "trusted parser must be a regular executable outside evidence workspace"
     );
     let mut command = Command::new(&executable);
+    if use_kdft {
+        command
+            .args(["evidence", "partitions", "--json", "--path"])
+            .arg(&files[0]);
+    } else {
+        command.args(["-i", format]).args(&files);
+    }
     command
-        .args(["-i", format])
-        .args(&files)
         .current_dir(executable.parent().context("missing mmls directory")?)
         .env_clear()
         .stdin(Stdio::null())
@@ -124,7 +138,7 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
             command.env(key, value);
         }
     }
-    let mut child = command.spawn().context("launch mmls")?;
+    let mut child = command.spawn().context("launch partition parser")?;
     let stdout = crate::tasks::collect(child.stdout.take().context("missing stdout")?);
     let stderr = crate::tasks::collect(child.stderr.take().context("missing stderr")?);
     let start = Instant::now();
@@ -146,12 +160,28 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
         .recv_timeout(Duration::from_secs(2))
         .unwrap_or_else(|_| ("error pipe did not close".into(), true));
     let complete = status.is_some_and(|s| s.success()) && !trunc_out && !trunc_err;
+    let volumes = if use_kdft && complete {
+        let rows: Vec<Value> = serde_json::from_str(&out).context("invalid KDFT JSON")?;
+        ensure!(
+            !rows.is_empty()
+                && rows.iter().all(|v| {
+                    v["start_offset"].is_u64()
+                        && v["size_bytes"].is_u64()
+                        && v["filesystem"].is_string()
+                }),
+            "missing or invalid KDFT volume records"
+        );
+        Some(rows)
+    } else {
+        None
+    };
     Ok(json!({
         "ok":complete,
-        "parser":"Sleuth Kit mmls",
+        "parser":if use_kdft {"KDFT"} else {"Sleuth Kit mmls"},
+        "volumes":volumes,
         "format":format,
         "image_segments":files.iter().map(|p|workspace.relative(p)).collect::<Vec<_>>(),
-        "stdout":out,
+        "stdout":if use_kdft {""} else {out.as_str()},
         "stderr":err,
         "exit_code":status.and_then(|s|s.code()),
         "timed_out":status.is_none(),
