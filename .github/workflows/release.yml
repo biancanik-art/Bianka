@@ -16,7 +16,7 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             name: linux-x64
-          - os: macos-13
+          - os: macos-latest
             target: x86_64-apple-darwin
             name: macos-x64
           - os: macos-latest
@@ -61,4 +61,4 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
-          body: "KDFT is not included. For E01 partition reading place kdft beside bianka or use /kdft <path>."
+          body: "KDFT is not included. For E01 cases download kdft from https://github.com/biancanik-art/KDFT-DFIR/releases and place it beside bianka, or use /kdft <path>."

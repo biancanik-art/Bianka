@@ -93,7 +93,7 @@ The model can now call mcp_example_tool repeatedly with its own arguments. Use `
 
 ### Prebuilt executable (GitHub Releases)
 
-Download the prebuilt CLI executable from the [GitHub Releases page](https://github.com/biancanik-art/Bianka/releases), extract it and run `bianka` (`bianka.exe` on Windows). No Rust toolchain is needed. Releases do not include KDFT; for E01 partition reading install `kdft` separately and place it beside `bianka`, put it on `PATH`, or run `/kdft <absolute path>`. Then use `/dfir on` to activate the DFIR skills and forensic tools.
+Download the prebuilt CLI executable from the [GitHub Releases page](https://github.com/biancanik-art/Bianka/releases), extract it and run `bianka` (`bianka.exe` on Windows). No Rust toolchain is needed. Releases do not include KDFT. For E01 cases, optionally download `kdft` (`kdft.exe` on Windows) from the [KDFT releases page](https://github.com/biancanik-art/KDFT-DFIR/releases) and place it beside `bianka`, put it on `PATH`, or run `/kdft <absolute path>`. Then use `/dfir on` to activate the DFIR skills and forensic tools.
 
 ### Build from source
 

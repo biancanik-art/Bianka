@@ -171,6 +171,7 @@ const COMMANDS: &[&str] = &[
     "/art",
     "/auto",
     "/cloud",
+    "/claude",
     "/codex",
     "/context",
     "/deny",
@@ -219,7 +220,7 @@ fn completion_values(command: &str) -> &'static [&'static str] {
         "/permissions" => &["read-only", "ask", "auto"],
         "/protocol" => &["auto", "native", "text", "off"],
         "/cloud" | "/auto" | "/write" => &["on", "off"],
-        "/provider" => &["ollama", "openai", "claude", "gemini", "zen"],
+        "/provider" => &["ollama", "openai", "claude", "gemini", "zen", "opencode"],
         "/reasoning" | "/effort" => &["default", "off", "low", "medium", "high", "xhigh", "max"],
         "/art" => &[
             "auto",
@@ -240,6 +241,7 @@ fn completion_values(command: &str) -> &'static [&'static str] {
         "/dfir" => &["on", "off", "skills"],
         "/skill" => &["create", "list", "delete"],
         "/codex" => &["login", "status", "local"],
+        "/claude" => &["login", "status"],
         "/mcp" => &["connect", "tools", "allow", "off"],
         _ => &[],
     }
@@ -266,7 +268,24 @@ fn describe_command(cmd: &str) -> &'static str {
         "/sessions" => "list saved conversations",
         "/resume" => "resume a saved session",
         "/tools" => "list active tools",
-        "/exit" => "quit (sessions are saved)",
+        "/exit" | "/quit" => "quit (sessions are saved)",
+        "/add" => "pull/download a new Ollama model (asks to confirm)",
+        "/art" => "waiting-time artwork theme (or off)",
+        "/auto" => "on|off: unattended mode (permissions auto/read-only)",
+        "/cloud" => "on|off: allow sending prompts to a cloud provider",
+        "/claude" => "launch Claude Code (subscription): login|status|task",
+        "/codex" => "launch Codex: login|status|local|task",
+        "/context" => "set the model context size (tokens) or default",
+        "/effort" | "/reasoning" => "set model reasoning effort",
+        "/history" => "limit retained conversation size in bytes",
+        "/investigate" => "analyze a path, then local model reviews it",
+        "/mcp" => "connect trusted local MCP tools (coding mode)",
+        "/partitions" => "read disk/E01 partition layout (needs KDFT or mmls)",
+        "/protocol" => "tool handling: auto|native|text|off",
+        "/provider" => "ollama|openai|claude|gemini|zen (opencode)|openai URL",
+        "/timeout" => "model request timeout in seconds",
+        "/turns" => "unattended model-turn budget",
+        "/write" => "on|off: allow workspace edits (coding only)",
         _ => "",
     }
 }
@@ -453,11 +472,13 @@ fn help() {
   /cloud <on|off>      Authorize cloud inference for this launch
   /skill create <name>|list|delete <name>  Paste your own skill (e.g. kql-sentinel); loads under /dfir on
   /kdft [absolute path]  Locate or select the trusted partition reader for this launch
+  /claude login|status   Sign in through the native Claude Code CLI (subscription, no API key)
+  /claude [task]         Launch Claude Code in a trusted cloud coding workspace
   /codex login|status    Sign in through the native Codex CLI
   /codex local          Launch Codex with the selected local Ollama model
   /codex [task]          Launch Codex in a trusted cloud coding workspace
   /mcp                 Manage trusted local tools in coding mode
-  /provider <ollama|openai|claude|gemini|zen|openai URL>  Switch API backend (cloud requires opt-in)
+  /provider <ollama|openai|claude|gemini|zen|opencode|openai URL>  Switch API backend (cloud requires opt-in; keys come from environment variables, see README)
   /permissions [read-only|ask|auto]  Set coding tool approval policy
   /approve             Approve the pending write/process tool once
   /deny [reason]       Deny the pending write/process tool once
@@ -1027,6 +1048,10 @@ impl Chat {
                 let enabled = coding && (self.cloud || local.is_some());
                 bianka::terminal::codex(&self.workspace, arg, enabled, local)?;
             }
+            "/claude" => {
+                let coding = self.cfg.profile == "coding" && self.allow_tasks && self.allow_write;
+                bianka::terminal::claude(&self.workspace, arg, coding && self.cloud)?;
+            }
             "/mcp" => {
                 if arg == "off" {
                     self.mcp = None;
@@ -1265,7 +1290,7 @@ impl Chat {
                 match bianka::dfir::configure_kdft(&self.workspace, "") {
                     Ok(p) => println!("KDFT ready: {}", safe(&p.to_string_lossy())),
                     Err(_) => println!(
-                        "KDFT not found: place kdft.exe beside bianka.exe or run /kdft <path> to enable E01 partition reading."
+                        "KDFT not found. For E01 cases download kdft.exe from https://github.com/biancanik-art/KDFT-DFIR/releases, place it beside bianka.exe or run /kdft <path>."
                     ),
                 }
             }

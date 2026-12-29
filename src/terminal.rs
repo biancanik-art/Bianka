@@ -380,6 +380,36 @@ pub fn codex(root: &Path, arg: &str, authorized: bool, local: Option<&str>) -> R
     Ok(())
 }
 
+/// Hands off to the official Claude Code CLI (signed in with the user's own subscription).
+/// Claude Code asks for permission interactively; Bianka does not bypass its prompts.
+pub fn claude(root: &Path, arg: &str, authorized: bool) -> Result<()> {
+    let path = executable("claude", root).context("Install the native Claude Code CLI on PATH")?;
+    let mut child = Command::new(&path);
+    child
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN");
+    match arg {
+        "login" | "status" => {
+            child
+                .current_dir(path.parent().unwrap())
+                .args(["auth", arg]);
+        }
+        prompt => {
+            ensure!(
+                authorized,
+                "use /profile coding and /cloud on first: Claude Code sends your prompts and files to Anthropic"
+            );
+            child.current_dir(root);
+            if !prompt.is_empty() {
+                child.arg("--").arg(prompt);
+            }
+        }
+    }
+    let status = child.status()?;
+    ensure!(status.success(), "Claude Code exited with {status}");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
