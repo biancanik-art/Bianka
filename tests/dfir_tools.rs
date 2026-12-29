@@ -324,3 +324,36 @@ fn analysis_correlates_raw_and_structured_sources_and_keeps_gaps_visible() {
         raw
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn kdft_cli_receives_first_segment_and_returns_volume_offsets() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let tools = tempdir().unwrap();
+    let evidence = tempdir().unwrap();
+    let exe = tools.path().join("kdft");
+    fs::write(
+        &exe,
+        r#"#!/bin/sh
+[ "$#" = 5 ] && [ "$1 $2 $3 $4" = "evidence partitions --json --path" ] || exit 1
+[ -f "$5" ] && [ "${5##*/}" = "test image.E01" ] || exit 2
+echo '[{"start_offset":1048576,"size_bytes":4194304,"filesystem":"unknown"}]'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+    for file in ["test image.E01", "test image.E02"] {
+        fs::write(evidence.path().join(file), [0u8; 512]).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_bianka"))
+        .env("BIANKA_KDFT", exe)
+        .args(["tool", "--workspace"])
+        .arg(evidence.path())
+        .args(["partition_table", "--args", r#"{"path":"test image.E01"}"#])
+        .output()
+        .unwrap();
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{result}");
+    assert_eq!(result["volumes"][0]["start_offset"], 1048576);
+    assert_eq!(result["parser"], "KDFT");
+}

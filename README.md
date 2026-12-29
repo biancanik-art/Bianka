@@ -1,6 +1,62 @@
-# Bianka 0.4.4
+# Bianka 0.5.0
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
+
+## Local evidence review
+
+Install Bianka and the optional KDFT partition reader with Rust. Ollama runs separately.
+
+```powershell
+cargo install --locked --force --git https://github.com/biancanik-art/KDFT-DFIR kdft-cli
+cargo install --locked --force --git https://github.com/biancanik-art/Bianka bianka
+bianka
+```
+
+In Bianka, choose the evidence root. Paths after that are relative to the workspace.
+
+```text
+/workspace C:\cases\example
+/partitions disk.E01
+/dfir logs
+```
+
+Both commands work offline without inference. The partition reader calls `kdft evidence partitions --json --path` with the first segment. Set BIANKA_KDFT to a trusted absolute executable path to override discovery. With neither override set, Bianka looks beside its own executable. An explicit BIANKA_MMLS takes precedence over automatic discovery.
+
+Use `/dfir` for the whole workspace. Read coverage.json first for skipped sources, limits, parse errors and export counts. timeline.csv and timeline.jsonl contain sorted UTC events. undated.jsonl keeps unresolved timestamps separate. analysis.txt and analysis.json include observed patterns and cross-source matches with source locators. A shared IP, host or account alone does not establish identity or compromise. Correlation tracks up to 50,000 keys and reports up to 100 matches. Protect the private output directory as evidence.
+
+For a fresh read-only session with local model review, use `/cloud off`, `/model ornith-1.5:35B` (or any installed model), then `/investigate logs`. This builds the same reports before requesting interpretation. Verify every model claim against the referenced records. The model can access the selected workspace, so scope it to a single case.
+
+## Model connections
+
+Use `/models` to select an installed model or `/add name:tag` to pull through Ollama. With the appropriate environment variable set before launch, enter `/cloud on`, one of these provider commands, then `/model exact-model-id`. Try `/models` if the provider implements discovery.
+
+| Command | Key variable |
+| --- | --- |
+| /provider openai | OPENAI_API_KEY |
+| /provider claude | ANTHROPIC_API_KEY |
+| /provider gemini | GEMINI_API_KEY |
+| /provider zen | OPENCODE_API_KEY |
+
+These use Chat Completions compatibility. Native provider features, discovery, reasoning levels and tool use vary. OpenCode models must support the OpenAI Chat Completions route. Check the [current catalog](https://opencode.ai/docs/console/models/) for free model IDs and limits. Cloud providers receive prompts and tool outputs. Keep case data local unless you have permission to share it. Use `/cloud off` then `/models` to return to Ollama.
+
+## Local MCP servers
+
+Put a trusted server definition in `~/.bianka/mcp.json` (or the chosen state directory). Replace the example with your installed executable.
+
+```json
+{"mcpServers":{"local":{"command":"C:\\Tools\\example-server.exe","args":[]}}}
+```
+
+Select a local model with cloud disabled, then use these commands. Replace example_tool with a listed name.
+
+```text
+/profile coding
+/mcp connect local
+/mcp tools
+/mcp allow example_tool
+```
+
+The model can now call mcp_example_tool repeatedly with its own arguments. Use `/mcp off` to disconnect. Grants expire on a new session or model switch. One stdio server at a time, up to 16 grants, 30 seconds per exchange, 32 KiB tool results. Reconnect to refresh discovery. No HTTP, OAuth, resources or prompt support. The server runs unsandboxed under your account, with a limited environment. Keep all programs and scripts outside the workspace. Review arguments, permissions and data handling before connecting. Only grant tools you trust to run unattended. A timeout does not prove that a call had no effect.
 
 ## Install on Windows, Linux or macOS
 
@@ -48,7 +104,7 @@ Use a model actually available to your Ollama account. `/cloud on` then `/model 
 
 ### OpenAI-compatible hosted API (no Ollama required)
 
-Set `BIANKA_API_KEY` in your process environment using your provider's key. Never put keys in command-line arguments, prompts, files tracked by Git, or chat. Example, after securely setting the environment variable:
+For custom hosts set `BIANKA_API_KEY` in your process environment using your provider's key. Never put keys in command-line arguments, prompts, files tracked by Git, or chat. Example, after securely setting the environment variable:
 
 ```powershell
 bianka --cloud --backend openai --endpoint 'https://your-provider.example/v1' --model 'your-model-id'
@@ -65,7 +121,7 @@ Read-only DFIR and general tools already run without per-call confirmation. In a
 /auto on
 ```
 
-Or launch from the trusted workspace with `bianka --auto`. This authorizes hash-guarded workspace file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. No arbitrary shell strings, user-supplied arguments, or MCP execution are exposed. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
+Or launch from the trusted workspace with `bianka --auto`. This authorizes hash-guarded workspace file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. Auto mode grants no MCP access. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
 
 For noninteractive work on a Linux VM, keep the command running in a terminal multiplexer such as `tmux`, or a supervised job. For example, from a trusted source folder:
 
@@ -187,7 +243,7 @@ API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/
 
 Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
 
-DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. There is no unrestricted shell or MCP tool in this version. The fixed coding tasks are the first controlled subprocess capability. MCP, additional command policies, streaming and agent orchestration remain future work.
+DFIR and general profiles are read-only. Filesystem tools refuse absolute paths, `..`, symlinks/reparse points and special files, and check canonical containment. They are **not a kernel sandbox**; they assume no concurrent hostile mutation of the workspace. On Windows reparse-point behavior is not yet verified by a Windows execution test. Reads may update access metadata: use a copy or read-only evidence mount. Tool outputs may contain prompt injection; decisions and permission checks are enforced outside the model. External MCP access requires a separate explicit grant in local coding mode.
 
 ## Offline DFIR artifact tools
 
@@ -258,7 +314,7 @@ Assistant content is bright cyan in interactive terminals (including Windows
 PowerShell); waiting art remains fuchsia. Redirected output stays plain.
 Set NO_COLOR to a nonempty value to disable both colors.
 
-The read-only `partition_table` tool uses an independently installed, trusted
+As an alternative to KDFT, the read-only `partition_table` tool can use a trusted
 Sleuth Kit `mmls` executable, with EWF support for E01. Download Sleuth Kit from
 https://www.sleuthkit.org/sleuthkit/download.php and confirm `mmls -i list` lists
 EWF support. Set BIANKA_MMLS outside Bianka before starting it; for example, if

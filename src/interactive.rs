@@ -731,11 +731,14 @@ impl Chat {
                     if self.allow_tasks {
                         defs.push(bianka::tasks::definition());
                     }
+                    if let Some(client) = &self.mcp {
+                        defs.extend(client.definitions());
+                    }
                     for d in defs {
                         println!(
                             "  {} — {}",
                             d["function"]["name"].as_str().unwrap_or(""),
-                            d["function"]["description"].as_str().unwrap_or("")
+                            safe(d["function"]["description"].as_str().unwrap_or(""))
                         );
                     }
                 }

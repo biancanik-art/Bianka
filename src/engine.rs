@@ -266,6 +266,17 @@ pub fn run_with_mcp<P: Provider>(
         };
         let prompt_tokens = response["prompt_eval_count"].as_u64();
         let generated_tokens = response["eval_count"].as_u64();
+        for (label, count, field) in [
+            ("prompt", prompt_tokens, "prompt_eval_duration"),
+            ("generation", generated_tokens, "eval_duration"),
+        ] {
+            if let (Some(tokens), Some(ns)) = (count, response[field].as_u64())
+                && ns > 0
+            {
+                let rate = tokens as f64 * 1e9 / ns as f64;
+                eprintln!("[speed] {label} {rate:.2} tokens/s ({tokens} tokens)");
+            }
+        }
         session.prompt_tokens_reported = session
             .prompt_tokens_reported
             .saturating_add(prompt_tokens.unwrap_or(0));
