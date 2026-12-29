@@ -278,6 +278,7 @@ impl Ollama {
             .no_proxy()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
+            .timeout(None)
             .build()
             .context("create HTTP client")?;
         Ok(Self {
