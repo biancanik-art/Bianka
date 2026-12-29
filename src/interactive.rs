@@ -566,12 +566,18 @@ impl Chat {
             "/help" => help(),
             "/status" => self.describe(),
             "/kdft" => {
-                let p=bianka::dfir::configure_kdft(&self.workspace,arg)?;
-                println!("Partition reader selected for this launch: {}", safe(&p.to_string_lossy()));
+                let p = bianka::dfir::configure_kdft(&self.workspace, arg)?;
+                println!(
+                    "Partition reader selected for this launch: {}",
+                    safe(&p.to_string_lossy())
+                );
             }
             "/codex" => {
-                let enabled=self.cloud && self.cfg.profile=="coding" && self.allow_tasks && self.allow_write;
-                bianka::terminal::codex(&self.workspace,arg,enabled)?;
+                let enabled = self.cloud
+                    && self.cfg.profile == "coding"
+                    && self.allow_tasks
+                    && self.allow_write;
+                bianka::terminal::codex(&self.workspace, arg, enabled)?;
             }
             "/mcp" => {
                 if arg == "off" {
@@ -934,7 +940,7 @@ impl Chat {
                         self.allow_tasks = true;
                         self.cfg.max_turns = self.cfg.max_turns.max(100);
                         println!(
-                            "Auto enabled for this trusted coding workspace. Fixed tasks, Docker scripts and edits require no prompts. Project builds may execute local code; not an OS sandbox."
+                            "Auto enabled for this trusted coding workspace. Docker scripts can change or delete any project file. No prompts. Project builds may execute local code; not an OS sandbox."
                         );
                     }
                     "off" => {
@@ -1129,7 +1135,7 @@ pub(super) fn start(options: Startup) -> Result<i32> {
     }
     if auto {
         println!(
-            "Coding auto ON for trusted workspace. Fixed tasks, Docker scripts and edits run without per-call approval; not an OS sandbox."
+            "Coding auto ON for trusted workspace. Docker scripts can change or delete any project file without approval; not an OS sandbox."
         );
     }
     cfg.validate(cloud)?;

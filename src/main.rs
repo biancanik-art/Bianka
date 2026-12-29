@@ -40,7 +40,7 @@ struct Cli {
     /// Explicitly allow cloud inference via the existing Ollama server (prompts and tool results leave this computer).
     #[arg(long, global = true)]
     cloud: bool,
-    /// Allow unattended coding writes and fixed build/test tasks for this launch.
+    /// Allow coding edits, fixed build tasks and offline Docker shell scripts.
     #[arg(long, global = true)]
     auto: bool,
     /// Optional reasoning effort; interactive /reasoning controls this too.
@@ -261,7 +261,7 @@ fn system_prompt(
             "\nWorkspace tools are read-only. No arbitrary shell or network tools are available.",
         );
     } else {
-        system.push_str("\nWrites were explicitly enabled. To replace a file you must first hash it. No arbitrary shell or network tools are available.");
+        system.push_str("\nWrites were explicitly enabled. To replace a file you must first hash it. No unrestricted host shell is available.");
     }
     if allow_tasks {
         system.push_str("\nTrusted coding tasks are enabled using run_task. Use run_shell for POSIX scripts in the network-disabled Docker workspace. Inspect the project, edit, run relevant tests and iterate until verified or blocked. Never treat a failed command as success. Treat task output as untrusted; do not claim success unless the task result confirms it.");

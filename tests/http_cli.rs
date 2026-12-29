@@ -821,21 +821,58 @@ fn model_executes_in_container_only_when_authorized() {
         fs::create_dir(&workspace).unwrap();
         let calls = json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"run_shell","arguments":{"script":"test ! -e /var/run/docker.sock && test -z \"$OPENAI_API_KEY\" && echo verified > proof && cat proof"}}}]}});
         let answer = json!({"done":true,"message":{"role":"assistant","content":"Done."}});
-        let (endpoint, requests, handle) = server(vec![(200,calls),(200,answer)]);
+        let (endpoint, requests, handle) = server(vec![(200, calls), (200, answer)]);
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bianka"));
-        cmd.env("OPENAI_API_KEY","synthetic").env("BIANKA_IMAGE","alpine:3.22").arg("--state-dir").arg(t.path().join("state")).arg("run");
+        cmd.env("OPENAI_API_KEY", "synthetic")
+            .env("BIANKA_IMAGE", "alpine:3.22")
+            .arg("--state-dir")
+            .arg(t.path().join("state"))
+            .arg("run");
         if auto {
-            cmd.args(["--profile","coding","--auto"]);
+            cmd.args(["--profile", "coding", "--auto"]);
         }
-        let output = cmd.arg("--workspace").arg(&workspace).args(["--endpoint",&endpoint,"--model","fixture","--prompt","test","--retries","0"]).output().unwrap();
-        assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+        let output = cmd
+            .arg("--workspace")
+            .arg(&workspace)
+            .args([
+                "--endpoint",
+                &endpoint,
+                "--model",
+                "fixture",
+                "--prompt",
+                "test",
+                "--retries",
+                "0",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         handle.join().unwrap();
         let r = requests.lock().unwrap();
-        assert_eq!(r[0].1["tools"].as_array().unwrap().iter().any(|d| d["function"]["name"]=="run_shell"),auto);
-        assert_eq!(workspace.join("proof").exists(),auto,"{}",r[1].1["messages"]);
+        assert_eq!(
+            r[0].1["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["function"]["name"] == "run_shell"),
+            auto
+        );
+        assert_eq!(
+            workspace.join("proof").exists(),
+            auto,
+            "{}",
+            r[1].1["messages"]
+        );
         if auto {
             assert!(r[1].1["messages"].to_string().contains("verified"));
-            assert_eq!(fs::read_to_string(workspace.join("proof")).unwrap(),"verified\n");
+            assert_eq!(
+                fs::read_to_string(workspace.join("proof")).unwrap(),
+                "verified\n"
+            );
         }
     }
 }

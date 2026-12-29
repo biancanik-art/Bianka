@@ -25,7 +25,9 @@ fn image() -> Result<String> {
     ensure!(
         !name.is_empty()
             && !name.starts_with('-')
-            && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"/:._@-".contains(&c)),
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/:._@-".contains(&c)),
         "invalid BIANKA_IMAGE"
     );
     Ok(name)
@@ -45,14 +47,22 @@ fn docker(path: &Path) -> Command {
 
 fn run(root: &Path, args: &Value) -> Result<Value> {
     let script: Script = serde_json::from_value(args.clone())?;
-    ensure!(!script.script.trim().is_empty() && script.script.len() <= 16000, "invalid script length");
-    let exe = executable("docker", root).context("Install Docker with Linux containers and prepare BIANKA_IMAGE")?.canonicalize()?;
+    ensure!(
+        !script.script.trim().is_empty() && script.script.len() <= 16000,
+        "invalid script length"
+    );
+    let exe = executable("docker", root)
+        .context("Install Docker with Linux containers and prepare BIANKA_IMAGE")?
+        .canonicalize()?;
     let image = image()?;
     let id = format!("bianka-{}", uuid::Uuid::new_v4());
     let path = root.to_str().context("workspace must be UTF-8")?;
     #[cfg(windows)]
     let path = path.strip_prefix(r"\\?\").unwrap_or(path);
-    ensure!(!path.contains([',','"','\n','\r']) && root.parent().is_some(), "unsupported mount path");
+    ensure!(
+        !path.contains([',', '"', '\n', '\r']) && root.parent().is_some(),
+        "unsupported mount path"
+    );
     let mount = format!("type=bind,src={path},dst=/work,bind-recursive=disabled");
     let mut command = docker(&exe);
     command.arg("run");
@@ -61,10 +71,40 @@ fn run(root: &Path, args: &Value) -> Result<Value> {
         use std::os::unix::fs::MetadataExt;
         // Match project owner so generated files remain accessible.
         let metadata = root.metadata()?;
-        command.arg("--user").arg(format!("{}:{}", metadata.uid(), metadata.gid()));
+        command
+            .arg("--user")
+            .arg(format!("{}:{}", metadata.uid(), metadata.gid()));
     }
-    command.args(["--rm","--pull=never","--network=none","--cap-drop=ALL","--security-opt=no-new-privileges","--pids-limit=256","--memory=2g","--cpus=2","--read-only","--tmpfs","/tmp:rw,nosuid,nodev,size=512m","--env","HOME=/tmp","--name",&id,"--mount",&mount,"--workdir","/work","--entrypoint","/bin/sh",&image,"-c",&script.script]);
-    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    command.args([
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=256",
+        "--memory=2g",
+        "--cpus=2",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=512m",
+        "--env",
+        "HOME=/tmp",
+        "--name",
+        &id,
+        "--mount",
+        &mount,
+        "--workdir",
+        "/work",
+        "--entrypoint",
+        "/bin/sh",
+        &image,
+        "-c",
+        &script.script,
+    ]);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
     let stdout = collect(child.stdout.take().unwrap());
     let stderr = collect(child.stderr.take().unwrap());
     let start = Instant::now();
@@ -75,7 +115,11 @@ fn run(root: &Path, args: &Value) -> Result<Value> {
         if start.elapsed() >= Duration::from_secs(300) {
             let _ = child.kill();
             let _ = child.wait();
-            let mut cleanup = docker(&exe).args(["rm","-f",&id]).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+            let mut cleanup = docker(&exe)
+                .args(["rm", "-f", &id])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
             for _ in 0..50 {
                 if cleanup.try_wait()?.is_some() {
                     break;
@@ -90,33 +134,45 @@ fn run(root: &Path, args: &Value) -> Result<Value> {
     };
     let (out, a) = stdout.recv_timeout(Duration::from_secs(2))?;
     let (err, b) = stderr.recv_timeout(Duration::from_secs(2))?;
-    Ok(json!({"ok":status.is_some_and(|s|s.success()),"exit_code":status.and_then(|s|s.code()),"timed_out":status.is_none(),"container":id,"image":image,"stdout":out,"stderr":err,"output_truncated":a||b}))
+    Ok(
+        json!({"ok":status.is_some_and(|s|s.success()),"exit_code":status.and_then(|s|s.code()),"timed_out":status.is_none(),"container":id,"image":image,"stdout":out,"stderr":err,"output_truncated":a||b}),
+    )
 }
 
 pub fn execute(root: &Path, args: &Value) -> Value {
-    run(root,args).unwrap_or_else(|e|json!({"ok":false,"error":format!("{e:#}")}))
+    run(root, args).unwrap_or_else(|e| json!({"ok":false,"error":format!("{e:#}")}))
 }
 
 pub fn codex(root: &Path, arg: &str, authorized: bool) -> Result<()> {
     let path = executable("codex", root).context("Install the native Codex CLI on PATH")?;
     let mut child = Command::new(&path);
-    child.env_remove("OPENAI_API_KEY").env_remove("CODEX_API_KEY");
+    child
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("CODEX_API_KEY");
     match arg {
         "login" | "status" => {
             child.current_dir(path.parent().unwrap()).arg("login");
-            if arg=="status" {
+            if arg == "status" {
                 child.arg("status");
             }
         }
         prompt => {
-            ensure!(authorized, "select a trusted coding workspace, then /auto on and /cloud on before launching Codex");
-            child.current_dir(root).args(["--sandbox","workspace-write","--ask-for-approval","never"]);
+            ensure!(
+                authorized,
+                "select a trusted coding workspace, then /auto on and /cloud on before launching Codex"
+            );
+            child.current_dir(root).args([
+                "--sandbox",
+                "workspace-write",
+                "--ask-for-approval",
+                "never",
+            ]);
             if !prompt.is_empty() {
                 child.arg("--").arg(prompt);
             }
         }
     }
-    let status=child.status()?;
+    let status = child.status()?;
     ensure!(status.success(), "Codex exited with {status}");
     Ok(())
 }
