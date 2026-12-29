@@ -8,7 +8,7 @@ use super::{
 use anyhow::{Context, Result, bail, ensure};
 use bianka::{
     art::ArtMode,
-    engine::{console_text, run},
+    engine::{console_text, run_with_mcp},
     provider::{Backend, Ollama, Reasoning, ToolMode, is_cloud_model, validate_model_access},
     session::{self, Session, Settings, Status, Store},
     tools::{Workspace, definitions},
@@ -196,7 +196,8 @@ fn help() {
         r#"Commands
   /models              List models and select by number
   /cloud <on|off>      Authorize cloud inference for this launch
-  /provider <ollama|openai URL>  Switch API backend (cloud requires opt-in)
+  /mcp                 Manage trusted local tools in coding mode
+  /provider <ollama|openai|claude|gemini|zen|openai URL>  Switch API backend (cloud requires opt-in)
   /auto <on|off>       Enable trusted coding writes and fixed build/test tasks
   /turns <number>     Set unattended model-turn budget
   /model [name|number] [effort] Choose model; saved for next launch
@@ -228,6 +229,7 @@ struct Chat {
     workspace: PathBuf,
     cfg: Config,
     provider: Ollama,
+    mcp: Option<bianka::mcp::Client>,
     models: Vec<Installed>,
     active: Option<(Store, Session)>,
     allow_write: bool,
@@ -292,7 +294,8 @@ impl Chat {
             bail!("model not found in installed list; use /models or /add")
         };
         if self.model() != Some(name.as_str()) {
-            self.active = None;
+            self.mcp = None;
+        self.active = None;
             self.cfg.model = Some(name.clone());
             self.cfg.save(&self.base)?;
         }
@@ -341,6 +344,7 @@ impl Chat {
         Ok(())
     }
     fn new_session(&mut self) {
+        self.mcp = None;
         self.active = None;
         println!("New conversation. Previous session remains saved.");
     }
@@ -440,7 +444,7 @@ impl Chat {
     fn execute_active(&mut self) -> Result<()> {
         let (store, s) = self.active.as_mut().context("no active session")?;
         check_state_outside_workspace(&self.base, &s.settings.workspace)?;
-        run(store, s, &self.provider, self.cfg.max_turns)?;
+        run_with_mcp(store, s, &self.provider, self.cfg.max_turns,self.mcp.as_ref())?;
         if matches!(s.status, Status::Paused) {
             println!("Paused. /resume continues this task; /new starts a separate one.");
         }
@@ -512,6 +516,7 @@ impl Chat {
                 self.cfg.tools_enabled = cfg.tools_enabled;
                 self.allow_write = cfg.allow_write && cfg.profile == "coding";
                 self.allow_tasks = cfg.allow_tasks && self.allow_write;
+                self.mcp = None;
                 self.provider = provider;
                 self.active = Some(pair);
                 self.selecting = false;
@@ -551,6 +556,21 @@ impl Chat {
             "/exit" | "/quit" => return Ok(false),
             "/help" => help(),
             "/status" => self.describe(),
+            "/mcp" => {
+                if arg=="off" {
+                    self.mcp=None;
+                } else if let Some(name)=arg.strip_prefix("connect ") {
+                    ensure!(!self.cloud && self.cfg.backend==Backend::Ollama && self.cfg.profile=="coding" && self.cfg.tools_enabled && self.model().is_some(),"select a local model, /cloud off, /profile coding and /protocol auto first");
+                    self.mcp=None;
+                    self.mcp=Some(bianka::mcp::Client::connect(&self.base,&self.workspace,name.trim())?);
+                } else if let Some(tool)=arg.strip_prefix("allow ") {
+                    self.mcp.as_mut().context("connect first")?.allow(tool.trim())?;
+                } else {
+                    ensure!(arg.is_empty() || arg=="tools","use /mcp for help");
+                }
+                println!("{}",safe(&self.mcp.as_ref().map(|c|c.status()).unwrap_or_else(||"MCP off".into())));
+                println!("Trusted local programs only (unsandboxed). Configure mcp.json in the state directory. /mcp connect NAME, /mcp tools, /mcp allow TOOL, /mcp off");
+            }
             "/models" => {
                 self.refresh()?;
                 self.list();
@@ -831,7 +851,13 @@ impl Chat {
                 if arg == "ollama" {
                     next.backend = Backend::Ollama;
                     next.endpoint = "http://127.0.0.1:11434".into();
-                } else if let Some(url) = arg.strip_prefix("openai ") {
+                } else if let Some(url) = match arg {
+                    "openai"=>Some("https://api.openai.com/v1"),
+                    "gemini"=>Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+                    "claude"=>Some("https://api.anthropic.com/v1"),
+                    "zen"=>Some("https://opencode.ai/zen/v1"),
+                    _=>arg.strip_prefix("openai "),
+                } {
                     next.backend = Backend::Openai;
                     next.endpoint = url.trim().into();
                 } else {
@@ -841,6 +867,7 @@ impl Chat {
                 next.model = None;
                 next.save(&self.base)?;
                 self.cfg = next;
+                self.mcp = None;
                 self.provider = provider;
                 self.new_session();
                 self.models.clear();
@@ -1066,6 +1093,7 @@ pub(super) fn start(options: Startup) -> Result<i32> {
         workspace: root,
         cfg,
         provider,
+        mcp: None,
         models: vec![],
         active: None,
         allow_write: auto,

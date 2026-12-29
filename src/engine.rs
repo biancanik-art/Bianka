@@ -107,7 +107,7 @@ fn pause(store: &Store, session: &mut Session, reason: String) -> Result<()> {
 
 /// A model turn is persisted before any tool executes. An interrupted Started
 /// operation is not replayed; its outcome must be verified before proceeding.
-fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace) -> Result<()> {
+fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace, mcp: Option<&crate::mcp::Client>) -> Result<()> {
     while !session.pending.is_empty() {
         let call = session.pending[0].clone();
         let start = Instant::now();
@@ -123,7 +123,9 @@ fn drain_pending(store: &Store, session: &mut Session, workspace: &Workspace) ->
             )?;
             eprintln!("[tool] {}", console_text(&call.name));
             if session.settings.tools_enabled {
-                if call.name == "run_task"
+                if let Some(key)=call.name.strip_prefix("mcp_") {
+                    mcp.context("MCP unavailable").and_then(|client|client.call(key,&call.arguments)).unwrap_or_else(|e|json!({"ok":false,"error":e.to_string()}))
+                } else if call.name == "run_task"
                     && session.settings.allow_tasks
                     && session.settings.allow_write
                     && session.settings.profile == "coding"
@@ -165,6 +167,16 @@ pub fn run<P: Provider>(
     provider: &P,
     max_turns: u32,
 ) -> Result<()> {
+    run_with_mcp(store, session, provider, max_turns, None)
+}
+
+pub fn run_with_mcp<P: Provider>(
+    store: &Store,
+    session: &mut Session,
+    provider: &P,
+    max_turns: u32,
+    mcp: Option<&crate::mcp::Client>,
+) -> Result<()> {
     ensure!(
         max_turns > 0 && max_turns <= 1000,
         "max_turns must be 1..1000"
@@ -181,6 +193,7 @@ pub fn run<P: Provider>(
         workspace.root() == session.settings.workspace,
         "workspace canonical path changed; refusing to run"
     );
+    let mcp=mcp.filter(|_|session.settings.tools_enabled && session.settings.profile=="coding" && !session.settings.cloud_authorized && session.settings.backend==crate::provider::Backend::Ollama);
     let mut tool_defs = if session.settings.tools_enabled {
         definitions(session.settings.allow_write && session.settings.profile == "coding")
     } else {
@@ -196,6 +209,9 @@ pub fn run<P: Provider>(
     if session.settings.tools_enabled && session.settings.profile == "dfir" {
         tool_defs.extend(crate::dfir::definitions());
     }
+    if let Some(client)=mcp {
+        tool_defs.extend(client.definitions());
+    }
     session.status = Status::Running;
     session.pause_reason = None;
     store.save(session)?;
@@ -204,7 +220,7 @@ pub fn run<P: Provider>(
         json!({"max_turns":max_turns,"history_bytes":session.settings.history_bytes}),
     )?;
     for _ in 0..max_turns {
-        drain_pending(store, session, &workspace)?;
+        drain_pending(store, session, &workspace,mcp)?;
         let size = serde_json::to_vec(&session.messages)?.len();
         if size > session.settings.history_bytes {
             let reason = format!(
@@ -289,7 +305,7 @@ pub fn run<P: Provider>(
             crate::art::assistant_answer(&console_text(&answer), true);
         }
     }
-    drain_pending(store, session, &workspace)?;
+    drain_pending(store, session, &workspace,mcp)?;
     let reason = format!("model turn budget reached ({max_turns}); resume to continue");
     pause(store, session, reason.clone())?;
     eprintln!("[paused] {reason}");
