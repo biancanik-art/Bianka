@@ -813,18 +813,21 @@ fn art_preference_is_persisted_without_changing_provider_payload() {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[ignore = "requires Docker and a preloaded Alpine image"]
-fn model_executes_in_container_only_when_authorized() {
+fn model_executes_native_script_only_when_authorized() {
     for auto in [false, true] {
         let t = tempdir().unwrap();
         let workspace = t.path().join("code");
         fs::create_dir(&workspace).unwrap();
-        let calls = json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"run_shell","arguments":{"script":"test ! -e /var/run/docker.sock && test -z \"$OPENAI_API_KEY\" && echo verified > proof && cat proof"}}}]}});
+        fs::write(
+            workspace.join("verify.sh"),
+            "test -z \"$OPENAI_API_KEY\" && echo verified > proof && cat proof\n",
+        )
+        .unwrap();
+        let calls = json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"run_process","arguments":{"program":"bash","args":["verify.sh"]}}}]}});
         let answer = json!({"done":true,"message":{"role":"assistant","content":"Done."}});
         let (endpoint, requests, handle) = server(vec![(200, calls), (200, answer)]);
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bianka"));
         cmd.env("OPENAI_API_KEY", "synthetic")
-            .env("BIANKA_IMAGE", "alpine:3.22")
             .arg("--state-dir")
             .arg(t.path().join("state"))
             .arg("run");
@@ -858,7 +861,7 @@ fn model_executes_in_container_only_when_authorized() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|d| d["function"]["name"] == "run_shell"),
+                .any(|d| d["function"]["name"] == "run_process"),
             auto
         );
         assert_eq!(

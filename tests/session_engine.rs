@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use bianka::{
     engine::run,
     provider::Provider,
-    session::{PendingCall, Settings, Status, Store, init_base},
+    session::{ApprovalPolicy, PendingCall, Settings, Status, Store, init_base},
 };
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::VecDeque, fs, path::Path};
@@ -45,6 +45,7 @@ fn settings(workspace: &Path) -> Settings {
         tool_mode: Default::default(),
         allow_write: false,
         allow_tasks: false,
+        approval_policy: ApprovalPolicy::ReadOnly,
         cloud_authorized: false,
     }
 }
@@ -113,6 +114,7 @@ fn marked_started_operation_is_not_replayed() {
         name: "write_file".into(),
         arguments: json!({"path":"never.txt","content":"danger of replay"}),
         started: true,
+        approved: false,
     });
     store.save(&mut session).unwrap();
     let provider = Fake::new(vec![Ok(final_message())]);
@@ -150,4 +152,33 @@ fn turn_budget_persists_results_for_resumption() {
     assert!(matches!(session.status, Status::Paused));
     assert_eq!(session.tool_calls, 1);
     assert!(session.pending.is_empty());
+}
+
+#[test]
+fn on_request_write_pauses_until_the_exact_pending_call_is_approved() {
+    let (_t, w, state) = setup();
+    let mut cfg = settings(&w);
+    cfg.profile = "coding".into();
+    cfg.allow_write = true;
+    cfg.allow_tasks = true;
+    cfg.approval_policy = ApprovalPolicy::OnRequest;
+    let (store, mut session) =
+        Store::create(&state, cfg, "system".into(), "create a file".into()).unwrap();
+    let proposal = json!({"done":true,"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"write_file","arguments":{"path":"approved.txt","content":"yes"}}}]}});
+    let first = Fake::new(vec![Ok(proposal)]);
+    run(&store, &mut session, &first, 2).unwrap();
+    assert!(matches!(session.status, Status::Paused));
+    assert_eq!(session.tool_calls, 0);
+    assert!(!w.join("approved.txt").exists());
+    assert_eq!(session.pending.len(), 1);
+    assert!(!session.pending[0].started);
+    assert!(!session.pending[0].approved);
+
+    session.pending[0].approved = true;
+    store.save(&mut session).unwrap();
+    let second = Fake::new(vec![Ok(final_message())]);
+    run(&store, &mut session, &second, 2).unwrap();
+    assert_eq!(fs::read_to_string(w.join("approved.txt")).unwrap(), "yes");
+    assert!(matches!(session.status, Status::Completed));
+    assert_eq!(session.tool_calls, 1);
 }

@@ -1,4 +1,4 @@
-# Bianka 0.6.0
+# Bianka 0.7.1
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -8,16 +8,17 @@ From a trusted project directory, launch `bianka --auto`. Select an installed Ol
 
 ### Bianka with Ollama
 
-For `run_shell`, first install and start Docker with local Linux containers. In PowerShell, prepare a trusted image once.
+Docker is not required. Bianka uses the development tools already installed on the host through the permission-gated `run_process` tool.
 
 ```powershell
-docker pull alpine:3.22
-bianka --auto
+bianka
+/profile coding
+/permissions ask
 ```
 
-Ask Bianka to run a command, check its exit status, edit files and rerun tests. For example, ask it to create a test script and run it using `run_shell`. For Python or Rust, preinstall an image containing the required dependencies and set BIANKA_IMAGE to its local name before starting Bianka. Alpine alone supplies a basic POSIX shell. Use a local Docker context only.
+In `ask` mode, Bianka may inspect the project and propose edits or processes, but each mutating call pauses for `/approve` or `/deny`. Use `/permissions auto` (or `/auto on`) only in a trusted coding workspace when you want it to edit, build, test and iterate without per-call prompts.
 
-Each command runs in a new container. The entire project at /work is writable, including Git metadata. Shell edits can overwrite or delete files without the hash checks used by write_file. Keep secrets, live sockets, other mounts and evidence outside the project. Containers get no network, no host environment passthrough, a read-only root filesystem, a temporary /tmp, 2 CPUs, 2 GiB of RAM and 256 processes. Each stream returns at most 16 KiB. After five minutes Bianka attempts container removal. Verify the reported container ID and project state after a timeout or interruption. Only project files persist between successful runs. Host run_task recipes remain separate and may run trusted project code outside Docker.
+`run_process` accepts only an allowlisted executable name and workspace-relative working directory. PowerShell, Bash, Python and Node must run a script stored inside the workspace; inline interpreter code, absolute paths, parent traversal, URLs and direct package/account/network subcommands are rejected. The child receives a reduced environment without API keys. Output and time are bounded. This is a policy boundary, not a kernel sandbox: trusted project code can still access resources available to your account, and a timed-out descendant may remain. Use an isolated VM for hostile code.
 
 ### Optional Codex handoff
 
@@ -90,7 +91,13 @@ The model can now call mcp_example_tool repeatedly with its own arguments. Use `
 
 ## Install on Windows, Linux or macOS
 
-Install a current stable Rust toolchain from <https://rustup.rs/> and a native linker/compiler (on Windows MSVC, the Microsoft C++ build tools and Windows SDK). A Rust version of at least 1.89 is declared; development testing used Rust 1.101.0. Start your existing Ollama service normally, then from the extracted `bianka` source directory:
+### Prebuilt executable (GitHub Releases)
+
+Download the prebuilt CLI executable from the [GitHub Releases page](https://github.com/biancanik-art/Bianka/releases), extract it and run `bianka` (`bianka.exe` on Windows). No Rust toolchain is needed. Releases do not include KDFT; for E01 partition reading install `kdft` separately and place it beside `bianka`, put it on `PATH`, or run `/kdft <absolute path>`. Then use `/dfir on` to activate the DFIR skills and forensic tools.
+
+### Build from source
+
+Install a current stable Rust toolchain from <https://rustup.rs/> and a native linker/compiler (on Windows MSVC, the Microsoft C++ build tools and Windows SDK; on macOS, Xcode Command Line Tools). A Rust version of at least 1.89 is declared; current Windows development testing used Rust 1.98.1. Start your existing Ollama service normally, then from the extracted `bianka` source directory:
 
 ```powershell
 cargo install --path . --locked
@@ -151,7 +158,7 @@ Read-only DFIR and general tools already run without per-call confirmation. In a
 /auto on
 ```
 
-Or launch from the trusted workspace with `bianka --auto`. This authorizes the writable Docker shell described above, hash-guarded file edits and a fixed `run_task` command set: `git_status`, `git_diff` (stat), `cargo_check` and `cargo_test`. Auto mode grants no MCP access. Cargo uses `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. Use trusted code or an isolated VM. The task environment omits arbitrary inherited variables (including API keys); tasks have bounded captured output and a five-minute direct-process timeout. Descendant processes may remain after timeout. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100; use `/turns` to change it. All sessions retain durable checkpoints. The model may still pause on errors, malformed replies, context/history limits, or the turn budget. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
+Or launch from the trusted workspace with `bianka --auto`. Auto authorizes hash-guarded file edits, exact-block edits, directory creation, fixed `run_task` recipes, and allowlisted native `run_process` calls. Ask mode exposes the same capabilities but pauses before every mutating tool. Auto mode grants no MCP access. Cargo fixed tasks use `--offline --locked`; dependencies must already be cached. Builds/tests can execute project code with the account's privileges; this is **not an OS sandbox**. The process environment omits arbitrary inherited variables (including API keys), and output/time are bounded. `/auto off` revokes writes/tasks; switching workspace/profile also revokes them. Auto mode raises the interactive turn budget to at least 100. All sessions retain durable checkpoints. Explicit authorization is required to resume auto/cloud sessions. DFIR always stays read-only.
 
 For noninteractive work on a Linux VM, keep the command running in a terminal multiplexer such as `tmux`, or a supervised job. For example, from a trusted source folder:
 
@@ -215,10 +222,18 @@ This illustration is not captured output from a real model. Model names are disc
 
 | Interactive command | Function |
 |---|---|
+| `Tab`, `Up`, `Down` | Complete slash commands/common options and recall input from the current launch. Interactive input is cream-yellow; redirected/piped input remains plain. |
 | `/models` | Refresh models, show sizes if reported, and enter number/name selection. |
 | `/cloud on`, `/cloud off` | Grant/revoke cloud permission during this launch. |
 | `/provider ollama`, `/provider openai URL` | Switch inference backend. |
-| `/auto on`, `/auto off` | Grant/revoke unattended edits, Docker shell and fixed registered tasks. |
+| `/permissions read-only`, `/permissions ask`, `/permissions auto` | Revoke coding mutations, approve each one, or run unattended. |
+| `/approve`, `/deny [reason]` | Resolve one pending write/process request in ask mode. |
+| `/auto on`, `/auto off` | Shortcut for auto/read-only permissions. |
+| `/dfir on`, `/dfir off`, `/dfir skills` | Activate/deactivate or list the bundled security skill pack. DFIR always revokes writes and process execution. `/profile dfir` activates the same pack. |
+| `/dfiir tools` | List unified read-only disk, partition and log commands. |
+| `/dfiir partitions <image>` | Read a RAW/E01 partition layout through KDFT or mmls. |
+| `/dfiir disk <raw> [offset] [bytes]` | Read an exact bounded RAW byte window with hex, ASCII and SHA-256. |
+| `/dfiir log <file>`, `/dfiir logs <path>` | Preview one structured log or build a local multi-source report/timeline. |
 | `/turns 100` | Configure per-run model turn budget. |
 | `/model` or `/model 1 high` | Select model by number or exact tag, optionally with reasoning effort; remembered. |
 | `/reasoning` or `/reasoning high` | Menu/direct reasoning selection for the current model; saved per model. |
@@ -268,9 +283,13 @@ API documentation: <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/
 | `read_file` | Bounded, 1-based text line view, including `.gz` decompression. |
 | `search_text` | Recursive literal/Rust regex search in UTF-8 logs and `.gz`; matches, relative paths, lines, byte offsets and coverage counters. |
 | `sha256_file` | Streams SHA-256 over exact on-disk bytes. |
+| `file_info` | Returns bounded metadata for one regular file or directory. |
 | `write_file` | Only in coding mode with explicit write permission; creates or hash-guarded replaces a UTF-8 file. |
-| `run_shell` | Coding auto only. Executes scripts in a fresh offline Linux container. |
-| `run_task` | Only in explicitly enabled coding auto mode; fixed git status/diff and Cargo check/test recipes. |
+| `replace_text` | Exact-block, SHA-256-guarded edit for an existing UTF-8 file. |
+| `create_directory` | Creates one contained directory whose parent already exists. |
+| `run_process` | Ask/auto coding only. Runs allowlisted native developer tools with bounded output and a reduced environment. |
+| `run_task` | Ask/auto coding only; fixed git status/diff and offline Cargo check/test recipes. |
+| `read_disk` | DFIR-only bounded RAW/DD/IMG byte read; returns exact hex, ASCII and SHA-256. |
 
 Search defaults: 40 returned matches, 10,000 selected files and 512 MiB of decompressed bytes per call; `count_all: true` continues scanning after the return cap. Maximums: 100 returned matches, 100,000 selected files and 8 GiB scanned per call. Counts matching **lines**, not total occurrences. Invalid UTF-8, partial lines and lines longer than 64 KiB are explicitly skipped. Results expose coverage, truncation, errors and stop reasons. Snippets show at most 1,024 characters near the first match; independently inspect the full source record. The example evidence directory is synthetic. No real case data is included.
 

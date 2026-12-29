@@ -47,3 +47,20 @@ New checks cover explicit Ollama cloud opt-in, OpenAI-compatible Chat Completion
 - All 42 named scenes (including Santa) produced at least three distinct poses; all poses remain four rows of printable ASCII, at most 28 columns. Tests verify a changing spinner and fixed-height redraw.
 - Linux pseudo-terminal mock inference lasting 13 seconds showed 33 frames, two different scene names, all four spinner states, 165 fuchsia foreground sequences and matching resets, cursor cleanup, uncolored subsequent answer, and no animation text in the provider request or session checkpoint.
 - The verbatim artwork module including Windows console support passed Windows-target Clippy (warnings denied) in the isolated temporary Windows-target crate. Actual Windows animation rendering still needs a real-console test; unknown/non-ANSI consoles retain the static fallback.
+
+## v0.7.0 native harness permissions and unified DFIR — 2026-12-29
+
+- Windows x86-64: `cargo fmt --all`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed: **55 passed, 0 failed**.
+- `cargo build --release --locked` passed; the release executable returned `bianka 0.7.0`.
+- A real synthetic PowerShell test ran a workspace `.ps1` through `run_process`, verified that `OPENAI_API_KEY` was absent from the child environment, and created the expected workspace file. Policy tests reject inline interpreter code, parent traversal, direct Git network operations and registry/account commands.
+- Approval tests verify that `OnRequest` checkpoints retain an unstarted tool call, make no change before approval, and execute that exact call once after approval. Interrupted calls retain the existing no-replay behavior.
+- Synthetic tests cover SHA-256-guarded exact text replacement, contained directory creation, file metadata, bounded RAW disk bytes, oversized read rejection, log/timeline parsers and KDFT adapter behavior.
+- Interactive Windows smoke test verified `/profile coding`, `/permissions ask`, status output and `/dfiir tools` without Docker.
+- `read_disk` currently returns logical bytes only for flat RAW/DD/IMG input. E01 remains supported for partition discovery through KDFT/mmls; logical E01 byte extraction requires a trusted forensic reader or a verified export. Native project processes are permission-gated and constrained by policy, but project code is not an OS sandbox.
+
+## v0.7.1 terminal completion, input color and security skills — 2026-12-29
+
+- Windows x86-64: formatting, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked --all-targets` passed: **58 passed, 0 failed**.
+- Added TTY-only slash-command and common-option completion, in-memory Up/Down history, and cream-yellow input highlighting. Unit tests cover completion candidates and color/reset output; redirected and piped CLI tests continue to use the plain input path.
+- Imported the user-provided Ornith security prompt modules as one supplemental pack. Unit tests verify the DFIR system prompt contains evidence-validation, timeline and Windows-security modules plus the non-escalation rule. A TTY smoke test verified `/dfir on` and `/dfir skills` output.
+- The GitHub CI matrix continues to build, lint and test Windows, Ubuntu and macOS; its obsolete Docker test was removed. Windows is the locally executed target for this release, so macOS/Linux runtime confirmation remains delegated to that matrix or a native host.

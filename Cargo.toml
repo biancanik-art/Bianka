@@ -1,6 +1,6 @@
 [package]
 name = "bianka"
-version = "0.6.0"
+version = "0.7.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Local-first, auditable model harness for DFIR and development"
@@ -16,6 +16,7 @@ flate2 = "1"
 fs2 = "0.4"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rustyline = { version = "=18.0.1", default-features = false, features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

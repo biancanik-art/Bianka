@@ -156,3 +156,61 @@ fn write_policy_and_hash_guard() {
         false
     );
 }
+
+#[test]
+fn metadata_exact_edit_and_directory_creation_are_scoped() {
+    let t = tempdir().unwrap();
+    fs::write(t.path().join("code.rs"), "fn old() {}\n").unwrap();
+    let w = Workspace::new(t.path(), true).unwrap();
+    let info = w.execute("file_info", &json!({"path":"code.rs"}));
+    assert_eq!(info["ok"], true, "{info}");
+    assert_eq!(info["kind"], "file");
+    let hash = w.execute("sha256_file", &json!({"path":"code.rs"}));
+    let edit = w.execute(
+        "replace_text",
+        &json!({
+            "path":"code.rs",
+            "old_text":"old",
+            "new_text":"new",
+            "expected_sha256":hash["sha256"]
+        }),
+    );
+    assert_eq!(edit["ok"], true, "{edit}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("code.rs")).unwrap(),
+        "fn new() {}\n"
+    );
+    let dir = w.execute("create_directory", &json!({"path":"nested"}));
+    assert_eq!(dir["ok"], true, "{dir}");
+    assert!(t.path().join("nested").is_dir());
+    assert_eq!(
+        w.execute("create_directory", &json!({"path":"../escape"}))["ok"],
+        false
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn native_powershell_script_runs_with_reduced_environment() {
+    let t = tempdir().unwrap();
+    fs::write(
+        t.path().join("verify.ps1"),
+        "if ($env:OPENAI_API_KEY) { exit 7 }\nSet-Content -LiteralPath 'proof.txt' -Value 'verified' -NoNewline\n",
+    )
+    .unwrap();
+    unsafe { std::env::set_var("OPENAI_API_KEY", "synthetic-secret") };
+    let result = bianka::terminal::execute(
+        t.path(),
+        &json!({
+            "program":"powershell",
+            "args":["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File","verify.ps1"],
+            "timeout_seconds":30
+        }),
+    );
+    unsafe { std::env::remove_var("OPENAI_API_KEY") };
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        fs::read_to_string(t.path().join("proof.txt")).unwrap(),
+        "verified"
+    );
+}

@@ -789,7 +789,7 @@ fn seasonal(month: u32, day: u32) -> &'static [ArtMode] {
 }
 fn choose(mode: ArtMode, month: u32, day: u32, last: Option<usize>, entropy: u64) -> usize {
     let theme = match mode {
-        ArtMode::Auto if entropy % 3 != 0 => Some(seasonal(month, day)),
+        ArtMode::Auto if !entropy.is_multiple_of(3) => Some(seasonal(month, day)),
         ArtMode::Auto | ArtMode::Random | ArtMode::Off => None,
         _ => Some(std::slice::from_ref(&mode)),
     };

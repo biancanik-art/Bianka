@@ -871,6 +871,7 @@ fn source_schema() -> Value {
 }
 pub fn definitions() -> Vec<Value> {
     let mut defs = Vec::new();
+    defs.push(func("read_disk","Read a bounded byte window from a flat RAW/DD/IMG disk image without modifying evidence. Returns exact hex, printable ASCII and SHA-256. E01 logical reads require a trusted forensic reader.",json!({"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":65536}}),json!(["path"])));
     for (n, d) in [
         (
             "parse_evtx",
@@ -908,7 +909,8 @@ pub fn definitions() -> Vec<Value> {
 pub fn handles(name: &str) -> bool {
     matches!(
         name,
-        "parse_evtx"
+        "read_disk"
+            | "parse_evtx"
             | "parse_registry"
             | "parse_mft"
             | "parse_usn"
@@ -925,6 +927,7 @@ pub fn execute(
     output: Option<&Path>,
 ) -> Result<Value> {
     match name {
+        "read_disk" => disk::read_disk(workspace, args),
         "normalize_timestamp" => {
             let a: TimeArgs = serde_json::from_value(args.clone())?;
             let t = parse_time(

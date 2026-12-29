@@ -71,10 +71,20 @@ pub fn definitions(allow_write: bool) -> Vec<Value> {
             &["path"],
             json!({"path":str_prop("Workspace-relative regular file")}),
         ),
+        function(
+            "file_info",
+            "Read metadata for one workspace-relative regular file or directory without following links.",
+            &["path"],
+            json!({"path":str_prop("Workspace-relative file or directory")}),
+        ),
     ];
     if allow_write {
         defs.push(function("write_file", "Create a UTF-8 file or replace a file only if its current SHA-256 matches expected_sha256. Parent must exist. Maximum 1 MiB. No writes in DFIR mode.", &["path","content"],json!({
             "path":str_prop("Workspace-relative file path"),"content":str_prop("Complete new file content"),"expected_sha256":str_prop("Required for replacing an existing file; omit for creating a new file")})));
+        defs.push(function("replace_text", "Replace one exact UTF-8 text occurrence in an existing file, guarded by its current SHA-256. Set replace_all only when every exact occurrence should change. Maximum resulting file size is 1 MiB.", &["path","old_text","new_text","expected_sha256"],json!({
+            "path":str_prop("Workspace-relative regular file"),"old_text":str_prop("Exact existing text"),"new_text":str_prop("Replacement text"),"expected_sha256":str_prop("SHA-256 returned by sha256_file or a recent write"),"replace_all":bool_prop("Replace every exact occurrence; default false and requires exactly one match")})));
+        defs.push(function("create_directory", "Create one workspace-relative directory. Its parent must already exist and links are refused.", &["path"],json!({
+            "path":str_prop("Workspace-relative new directory")})));
     }
     defs
 }
@@ -116,6 +126,15 @@ struct WriteArgs {
     path: String,
     content: String,
     expected_sha256: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaceArgs {
+    path: String,
+    old_text: String,
+    new_text: String,
+    expected_sha256: String,
+    replace_all: Option<bool>,
 }
 fn args<T: DeserializeOwned>(v: &Value) -> Result<T> {
     serde_json::from_value(v.clone()).context("invalid tool arguments")
@@ -272,12 +291,19 @@ impl Workspace {
             "read_file" => args(arguments).and_then(|a| self.read(a)),
             "search_text" => args(arguments).and_then(|a| self.search(a)),
             "sha256_file" => args::<PathArgs>(arguments).and_then(|a| self.hash(a)),
+            "file_info" => args::<PathArgs>(arguments).and_then(|a| self.info(a)),
             "partition_table" => crate::dfir::disk::partition_table(self, arguments),
             other if crate::dfir::handles(other) => {
                 crate::dfir::execute(self, other, arguments, output)
             }
             "write_file" if self.allow_write => args(arguments).and_then(|a| self.write(a)),
             "write_file" => Err(anyhow::anyhow!("workspace writes are disabled")),
+            "replace_text" if self.allow_write => args(arguments).and_then(|a| self.replace(a)),
+            "replace_text" => Err(anyhow::anyhow!("workspace writes are disabled")),
+            "create_directory" if self.allow_write => {
+                args::<PathArgs>(arguments).and_then(|a| self.mkdir(a))
+            }
+            "create_directory" => Err(anyhow::anyhow!("workspace writes are disabled")),
             _ => Err(anyhow::anyhow!("unknown tool: {name}")),
         };
         match result {
@@ -521,6 +547,84 @@ impl Workspace {
         Ok(
             json!({"ok":true,"path":self.relative(&path),"sha256":hash,"bytes_read":bytes,"size_and_mtime_unchanged":stable}),
         )
+    }
+
+    fn info(&self, args: PathArgs) -> Result<Value> {
+        let path = self.resolve(&args.path, false)?;
+        let metadata = fs::symlink_metadata(&path)?;
+        ensure!(!is_link_or_reparse(&metadata), "links are not allowed");
+        ensure!(
+            metadata.is_file() || metadata.is_dir(),
+            "path is not a regular file or directory"
+        );
+        let modified = metadata
+            .modified()
+            .ok()
+            .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
+        Ok(json!({
+            "ok":true,
+            "path":self.relative(&path),
+            "kind":if metadata.is_dir(){"directory"}else{"file"},
+            "bytes":if metadata.is_file(){Some(metadata.len())}else{None},
+            "modified_utc":modified,
+            "readonly":metadata.permissions().readonly()
+        }))
+    }
+
+    fn replace(&self, args: ReplaceArgs) -> Result<Value> {
+        ensure!(self.allow_write, "workspace writes disabled");
+        ensure!(!args.old_text.is_empty(), "old_text must not be empty");
+        ensure!(
+            args.old_text.len() <= MAX_WRITE_BYTES && args.new_text.len() <= MAX_WRITE_BYTES,
+            "replacement text exceeds 1 MiB"
+        );
+        let path = self.regular(&args.path)?;
+        let (actual, _, stable) = hash_file(&path)?;
+        ensure!(
+            stable && actual.eq_ignore_ascii_case(&args.expected_sha256),
+            "target changed or SHA-256 mismatch; refusing to edit"
+        );
+        let content = fs::read_to_string(&path).context("file must be UTF-8 text")?;
+        ensure!(content.len() <= MAX_WRITE_BYTES, "file exceeds 1 MiB");
+        let count = content.matches(&args.old_text).count();
+        ensure!(count > 0, "old_text was not found");
+        let replace_all = args.replace_all.unwrap_or(false);
+        ensure!(
+            replace_all || count == 1,
+            "old_text matched {count} times; provide a unique block or set replace_all"
+        );
+        let updated = if replace_all {
+            content.replace(&args.old_text, &args.new_text)
+        } else {
+            content.replacen(&args.old_text, &args.new_text, 1)
+        };
+        ensure!(updated.len() <= MAX_WRITE_BYTES, "result exceeds 1 MiB");
+        let result = self.write(WriteArgs {
+            path: args.path,
+            content: updated,
+            expected_sha256: Some(actual),
+        })?;
+        Ok(json!({
+            "ok":true,
+            "path":result["path"],
+            "replacements":if replace_all{count}else{1},
+            "previous_sha256":result["previous_sha256"],
+            "sha256":result["sha256"],
+            "bytes_written":result["bytes_written"]
+        }))
+    }
+
+    fn mkdir(&self, args: PathArgs) -> Result<Value> {
+        ensure!(self.allow_write, "workspace writes disabled");
+        let path = self.resolve(&args.path, true)?;
+        ensure!(path != self.root, "cannot create the workspace root");
+        ensure!(!path.exists(), "target already exists");
+        ensure!(
+            path.parent().is_some_and(Path::is_dir),
+            "parent directory must already exist"
+        );
+        fs::create_dir(&path)?;
+        Ok(json!({"ok":true,"path":self.relative(&path),"created":true}))
     }
 
     fn write(&self, args: WriteArgs) -> Result<Value> {

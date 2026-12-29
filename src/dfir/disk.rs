@@ -3,8 +3,10 @@ use crate::tools::Workspace;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -40,6 +42,14 @@ pub(crate) fn is_disk_image(path: &Path) -> bool {
 #[serde(deny_unknown_fields)]
 struct Args {
     path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadArgs {
+    path: String,
+    offset: Option<u64>,
+    length: Option<usize>,
 }
 
 fn image_files(workspace: &Workspace, path: &str) -> Result<(&'static str, Vec<PathBuf>)> {
@@ -188,6 +198,65 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
         "output_truncated":trunc_out || trunc_err,
         "coverage_complete":false,
         "note":"Partition layout only; this does not verify acquisition hashes, complete segment count, or filesystem contents."
+    }))
+}
+
+/// Return a bounded, exact byte window from a flat RAW/DD/IMG image. EWF is a
+/// compressed container and must be decoded by a forensic reader; presenting
+/// its container bytes as logical disk sectors would be misleading.
+pub(crate) fn read_disk(workspace: &Workspace, arguments: &Value) -> Result<Value> {
+    let args: ReadArgs =
+        serde_json::from_value(arguments.clone()).context("invalid disk read arguments")?;
+    let (format, files) = image_files(workspace, &args.path)?;
+    ensure!(
+        format == "raw",
+        "bounded logical reads currently support RAW/DD/IMG only; use partition_table for E01 or export the required range with a trusted forensic reader"
+    );
+    let offset = args.offset.unwrap_or(0);
+    let length = args.length.unwrap_or(512);
+    ensure!((1..=65_536).contains(&length), "length must be 1..65536");
+    let path = &files[0];
+    let size = fs::metadata(path)?.len();
+    ensure!(offset <= size, "offset is beyond end of image");
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut data = vec![0u8; length];
+    let mut read = 0usize;
+    while read < data.len() {
+        let n = file.read(&mut data[read..])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    data.truncate(read);
+    let mut hex = String::with_capacity(data.len() * 2);
+    let mut ascii = String::with_capacity(data.len());
+    for byte in &data {
+        use std::fmt::Write as _;
+        write!(&mut hex, "{byte:02x}")?;
+        ascii.push(if byte.is_ascii_graphic() || *byte == b' ' {
+            *byte as char
+        } else {
+            '.'
+        });
+    }
+    Ok(json!({
+        "ok":true,
+        "path":workspace.relative(path),
+        "format":"raw",
+        "image_size":size,
+        "offset":offset,
+        "requested_length":length,
+        "bytes_read":data.len(),
+        "end_offset_exclusive":offset.saturating_add(data.len() as u64),
+        "hex":hex,
+        "ascii":ascii,
+        "sha256":format!("{:x}",Sha256::digest(&data)),
+        "sector_aligned_512":offset.is_multiple_of(512) && data.len().is_multiple_of(512),
+        "eof_reached":offset.saturating_add(data.len() as u64)==size,
+        "coverage_complete":data.len()==length,
+        "note":"Exact bounded bytes from a flat image; this does not interpret a filesystem or modify evidence."
     }))
 }
 

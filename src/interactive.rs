@@ -10,16 +10,26 @@ use bianka::{
     art::ArtMode,
     engine::{console_text, run_with_mcp},
     provider::{Backend, Ollama, Reasoning, ToolMode, is_cloud_model, validate_model_access},
-    session::{self, Session, Settings, Status, Store},
+    session::{self, ApprovalPolicy, Session, Settings, Status, Store},
     tools::{Workspace, definitions},
 };
 use clap::ValueEnum;
+use rustyline::{
+    ColorMode, CompletionType, Config as RlConfig, Context as RlContext, EditMode, Editor, Helper,
+    completion::{Completer, Pair},
+    error::ReadlineError,
+    highlight::{CmdKind, Highlighter},
+    hint::Hinter,
+    history::DefaultHistory,
+    validate::Validator,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs,
-    io::{self, BufRead, Write},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -155,17 +165,259 @@ fn installed(value: Value, cloud: bool) -> Result<Vec<Installed>> {
     found.dedup_by(|a, b| a.name == b.name);
     Ok(found)
 }
-fn read_input(input: &mut impl BufRead, prompt: &str) -> Result<Option<String>> {
-    print!("{prompt}");
-    io::stdout().flush()?;
-    let mut text = String::new();
-    if input.read_line(&mut text)? == 0 {
-        return Ok(None);
+const COMMANDS: &[&str] = &[
+    "/add",
+    "/approve",
+    "/art",
+    "/auto",
+    "/cloud",
+    "/codex",
+    "/context",
+    "/deny",
+    "/dfiir",
+    "/dfir",
+    "/effort",
+    "/exit",
+    "/help",
+    "/history",
+    "/investigate",
+    "/kdft",
+    "/skill",
+    "/mcp",
+    "/model",
+    "/models",
+    "/new",
+    "/partitions",
+    "/paste",
+    "/permissions",
+    "/profile",
+    "/protocol",
+    "/provider",
+    "/quit",
+    "/reasoning",
+    "/resume",
+    "/sessions",
+    "/status",
+    "/usage",
+    "/config",
+    "/timeout",
+    "/tools",
+    "/turns",
+    "/workspace",
+    "/write",
+];
+
+const CREAM_YELLOW: &str = "\x1b[38;2;255;229;163m";
+const RESET_COLOR: &str = "\x1b[0m";
+
+#[derive(Default)]
+struct ReplHelper;
+
+fn completion_values(command: &str) -> &'static [&'static str] {
+    match command {
+        "/profile" => &["general", "dfir", "coding"],
+        "/permissions" => &["read-only", "ask", "auto"],
+        "/protocol" => &["auto", "native", "text", "off"],
+        "/cloud" | "/auto" | "/write" => &["on", "off"],
+        "/provider" => &["ollama", "openai", "claude", "gemini", "zen"],
+        "/reasoning" | "/effort" => &["default", "off", "low", "medium", "high", "xhigh", "max"],
+        "/art" => &[
+            "auto",
+            "random",
+            "christmas",
+            "new-year",
+            "winter",
+            "spring",
+            "summer",
+            "autumn",
+            "animals",
+            "life",
+            "earth",
+            "space",
+            "off",
+        ],
+        "/dfiir" => &["tools", "partitions", "disk", "log", "logs"],
+        "/dfir" => &["on", "off", "skills"],
+        "/skill" => &["create", "list", "delete"],
+        "/codex" => &["login", "status", "local"],
+        "/mcp" => &["connect", "tools", "allow", "off"],
+        _ => &[],
     }
-    Ok(Some(text.trim_end_matches(['\r', '\n']).to_string()))
+}
+
+fn describe_command(cmd: &str) -> &'static str {
+    match cmd {
+        "/help" => "show all commands",
+        "/usage" => "turns, tool calls and tokens used in this session",
+        "/config" => "show current settings (model, profile, permissions, workspace)",
+        "/status" => "same as /config",
+        "/dfir" => "on|off|skills: DFIR skill pack + forensic tools (E01 via KDFT)",
+        "/dfiir" => "read-only forensic tools: partitions, disk, log, logs",
+        "/skill" => "create|list|delete your own skills (paste, then /end)",
+        "/kdft" => "select the E01 partition reader (kdft.exe)",
+        "/permissions" => "read-only | ask | auto approval policy",
+        "/approve" => "approve the pending action once",
+        "/deny" => "deny the pending action",
+        "/model" | "/models" => "choose the local/cloud model",
+        "/profile" => "general | dfir | coding",
+        "/workspace" => "set the folder Bianka may inspect",
+        "/paste" => "multi-line prompt, finish with /end",
+        "/new" => "start a fresh conversation",
+        "/sessions" => "list saved conversations",
+        "/resume" => "resume a saved session",
+        "/tools" => "list active tools",
+        "/exit" => "quit (sessions are saved)",
+        _ => "",
+    }
+}
+
+fn complete_line(line: &str, pos: usize) -> (usize, Vec<Pair>) {
+    let prefix = &line[..pos.min(line.len())];
+    if !prefix.starts_with('/') {
+        return (pos, Vec::new());
+    }
+    let start = prefix
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(0, |(index, ch)| index + ch.len_utf8());
+    let typed = &prefix[start..];
+    let command = prefix.split_whitespace().next().unwrap_or("");
+    let values = if start == 0 {
+        COMMANDS
+    } else {
+        completion_values(command)
+    };
+    let candidates = values
+        .iter()
+        .filter(|value| value.starts_with(typed))
+        .map(|value| {
+            let note = if start == 0 {
+                describe_command(value)
+            } else {
+                ""
+            };
+            Pair {
+                display: if note.is_empty() {
+                    (*value).to_string()
+                } else {
+                    format!("{value:<13} {note}")
+                },
+                replacement: format!("{value} "),
+            }
+        })
+        .collect();
+    (start, candidates)
+}
+
+impl Completer for ReplHelper {
+    type Candidate = Pair;
+
+    fn complete(
+        &self,
+        line: &str,
+        pos: usize,
+        _context: &RlContext<'_>,
+    ) -> rustyline::Result<(usize, Vec<Self::Candidate>)> {
+        Ok(complete_line(line, pos))
+    }
+}
+
+impl Hinter for ReplHelper {
+    type Hint = String;
+}
+
+impl Highlighter for ReplHelper {
+    fn highlight<'line>(&self, line: &'line str, _pos: usize) -> Cow<'line, str> {
+        if line.is_empty() {
+            Cow::Borrowed(line)
+        } else {
+            Cow::Owned(format!("{CREAM_YELLOW}{line}{RESET_COLOR}"))
+        }
+    }
+
+    fn highlight_char(&self, _line: &str, _pos: usize, _kind: CmdKind) -> bool {
+        true
+    }
+}
+
+impl Validator for ReplHelper {}
+impl Helper for ReplHelper {}
+
+enum ConsoleInput {
+    Plain,
+    Interactive(Box<Editor<ReplHelper, DefaultHistory>>),
+}
+
+impl ConsoleInput {
+    fn new() -> Result<Self> {
+        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+            return Ok(Self::Plain);
+        }
+        let config = RlConfig::builder()
+            .completion_type(CompletionType::List)
+            .edit_mode(EditMode::Emacs)
+            .color_mode(ColorMode::Enabled)
+            .build();
+        let mut editor = Editor::with_config(config)?;
+        editor.set_helper(Some(ReplHelper));
+        Ok(Self::Interactive(Box::new(editor)))
+    }
+
+    fn read(&mut self, prompt: &str) -> Result<Option<String>> {
+        match self {
+            Self::Plain => {
+                print!("{prompt}");
+                io::stdout().flush()?;
+                let mut text = String::new();
+                if io::stdin().read_line(&mut text)? == 0 {
+                    return Ok(None);
+                }
+                Ok(Some(text.trim_end_matches(['\r', '\n']).to_string()))
+            }
+            Self::Interactive(editor) => match editor.readline(prompt) {
+                Ok(line) => {
+                    if !line.trim().is_empty() {
+                        let _ = editor.add_history_entry(line.as_str());
+                    }
+                    Ok(Some(line))
+                }
+                Err(ReadlineError::Interrupted) => Ok(Some(String::new())),
+                Err(ReadlineError::Eof) => Ok(None),
+                Err(error) => Err(error.into()),
+            },
+        }
+    }
+}
+
+fn read_input(input: &mut ConsoleInput, prompt: &str) -> Result<Option<String>> {
+    input.read(prompt)
 }
 fn safe(s: &str) -> String {
     console_text(s)
+}
+fn command_words(value: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    for ch in value.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, c) if c.is_whitespace() => {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    ensure!(quote.is_none(), "unterminated quoted argument");
+    if !current.is_empty() {
+        words.push(current);
+    }
+    Ok(words)
 }
 fn parse_reasoning(value: &str) -> Result<Reasoning> {
     let value = match value.trim() {
@@ -194,15 +446,22 @@ fn model_and_reasoning(arg: &str) -> Result<(&str, Option<Reasoning>)> {
 fn help() {
     println!(
         r#"Commands
+  Tab                  Complete commands/options; Up/Down recalls input from this launch
+  /usage               Turns, tool calls and tokens used in this session
+  /config              Show current settings (same as /status)
   /models              List models and select by number
   /cloud <on|off>      Authorize cloud inference for this launch
+  /skill create <name>|list|delete <name>  Paste your own skill (e.g. kql-sentinel); loads under /dfir on
   /kdft [absolute path]  Locate or select the trusted partition reader for this launch
   /codex login|status    Sign in through the native Codex CLI
   /codex local          Launch Codex with the selected local Ollama model
   /codex [task]          Launch Codex in a trusted cloud coding workspace
   /mcp                 Manage trusted local tools in coding mode
   /provider <ollama|openai|claude|gemini|zen|openai URL>  Switch API backend (cloud requires opt-in)
-  /auto <on|off>       Enable trusted coding writes and fixed build/test tasks
+  /permissions [read-only|ask|auto]  Set coding tool approval policy
+  /approve             Approve the pending write/process tool once
+  /deny [reason]       Deny the pending write/process tool once
+  /auto <on|off>       Shortcut for permissions auto/read-only
   /turns <number>     Set unattended model-turn budget
   /model [name|number] [effort] Choose model; saved for next launch
   /add [name:tag] [effort]     Add/pull a model; download after confirmation
@@ -211,7 +470,8 @@ fn help() {
   /tools               Show active tools and compatibility protocol
   /protocol <auto|native|text|off>  Select tool handling
   /workspace <path>    Set the directory Bianka may inspect
-  /dfir [path]         Local evidence report and timeline, no inference
+  /dfiir [tools|partitions|disk|log|logs]  Unified read-only forensic tools
+  /dfir <on|off|skills|path>  Activate/deactivate the DFIR skill pack or analyze a path
   /investigate [path]  Same report, then ask the local Ollama model to review it
   /partitions <path>   Read image layout locally via KDFT or mmls
   /profile <general|dfir|coding>   Choose a skill profile
@@ -238,6 +498,7 @@ struct Chat {
     active: Option<(Store, Session)>,
     allow_write: bool,
     allow_tasks: bool,
+    approval_policy: ApprovalPolicy,
     cloud: bool,
     selecting: bool,
     startup_reasoning: Option<Reasoning>,
@@ -373,6 +634,7 @@ impl Chat {
             tool_mode: self.cfg.tool_mode,
             allow_write: self.allow_write,
             allow_tasks: self.allow_tasks,
+            approval_policy: self.approval_policy,
             cloud_authorized: self.cloud,
         })
     }
@@ -399,14 +661,14 @@ impl Chat {
                 .unwrap_or_else(|| "Ollama default".into())
         );
         println!(
-            "Backend: {:?} | Cloud permission: {} | Coding auto: {} | Turn budget: {} | Reasoning: {}",
+            "Backend: {:?} | Cloud permission: {} | Permissions: {:?} | Turn budget: {} | Reasoning: {}",
             self.cfg.backend,
             if self.cloud {
                 "ON (data may leave this machine)"
             } else {
                 "OFF"
             },
-            self.allow_tasks,
+            self.approval_policy,
             self.cfg.max_turns,
             self.cfg.reasoning().label()
         );
@@ -460,6 +722,105 @@ impl Chat {
         }
         Ok(())
     }
+    fn resolve_approval(&mut self, approved: bool, reason: &str) -> Result<()> {
+        {
+            let (store, session) = self.active.as_mut().context("no active session")?;
+            ensure!(
+                session.settings.approval_policy == ApprovalPolicy::OnRequest,
+                "the active session is not using ask permissions"
+            );
+            let call = session
+                .pending
+                .first()
+                .cloned()
+                .context("no tool call is waiting for approval")?;
+            ensure!(!call.started, "the pending tool has already started");
+            if approved {
+                session.pending[0].approved = true;
+                session.status = Status::Running;
+                session.pause_reason = None;
+                store.save(session)?;
+                store.event(
+                    "tool_approved",
+                    json!({"name":call.name,"arguments":call.arguments,"scope":"once"}),
+                )?;
+                println!("Approved once: {}", safe(&call.name));
+            } else {
+                session.pending.remove(0);
+                let result = json!({
+                    "ok":false,
+                    "error":if reason.is_empty(){"operator denied this tool call"}else{reason},
+                    "denied_by_operator":true
+                });
+                session.messages.push(json!({
+                    "role":"tool",
+                    "tool_name":call.name,
+                    "content":serde_json::to_string(&result)?
+                }));
+                session.tool_calls += 1;
+                session.status = Status::Running;
+                session.pause_reason = None;
+                store.save(session)?;
+                store.event(
+                    "tool_denied",
+                    json!({"name":call.name,"arguments":call.arguments,"reason":reason}),
+                )?;
+                println!("Denied: {}", safe(&call.name));
+            }
+        }
+        self.execute_active()
+    }
+    fn dfiir(&self, arg: &str) -> Result<()> {
+        let words = command_words(arg)?;
+        let subcommand = words.first().map(String::as_str).unwrap_or("tools");
+        if subcommand == "tools" || subcommand == "help" {
+            println!(
+                "/dfiir partitions <image>\n/dfiir disk <raw-image> [offset] [bytes]\n/dfiir log <file>\n/dfiir logs <file-or-directory>"
+            );
+            return Ok(());
+        }
+        check_state_outside_workspace(&self.base, &self.workspace)?;
+        let workspace = Workspace::new(&self.workspace, false)?;
+        let result = match subcommand {
+            "partitions" => {
+                ensure!(words.len() == 2, "usage: /dfiir partitions <image>");
+                workspace.execute("partition_table", &json!({"path":words[1]}))
+            }
+            "disk" => {
+                ensure!(
+                    (2..=4).contains(&words.len()),
+                    "usage: /dfiir disk <raw-image> [offset] [bytes]"
+                );
+                let offset = words
+                    .get(2)
+                    .map(|v| v.parse::<u64>().context("offset must be an integer"))
+                    .transpose()?;
+                let length = words
+                    .get(3)
+                    .map(|v| v.parse::<usize>().context("bytes must be an integer"))
+                    .transpose()?;
+                workspace.execute(
+                    "read_disk",
+                    &json!({"path":words[1],"offset":offset,"length":length}),
+                )
+            }
+            "log" => {
+                ensure!(words.len() == 2, "usage: /dfiir log <file>");
+                workspace.execute("parse_log", &json!({"source":{"path":words[1]}}))
+            }
+            "logs" => {
+                ensure!(words.len() == 2, "usage: /dfiir logs <file-or-directory>");
+                workspace.execute_with_output(
+                    "analyze_logs",
+                    &json!({"sources":[{"path":words[1]}]}),
+                    Some(&self.base),
+                )
+            }
+            _ => bail!("unknown /dfiir tool; use /dfiir tools"),
+        };
+        println!("{}", safe(&serde_json::to_string_pretty(&result)?));
+        Ok(())
+    }
     fn sessions(&self) -> Result<()> {
         let mut ss = Vec::new();
         for entry in fs::read_dir(self.base.join("sessions"))? {
@@ -500,7 +861,12 @@ impl Chat {
                 );
                 ensure!(
                     !cfg.allow_tasks || (self.allow_tasks && self.workspace == cfg.workspace),
-                    "select the saved workspace and use /auto on before reopening a coding-auto session"
+                    "select the saved workspace and use /permissions ask or /auto on before reopening this coding session"
+                );
+                ensure!(
+                    cfg.approval_policy != ApprovalPolicy::Auto
+                        || self.approval_policy == ApprovalPolicy::Auto,
+                    "use /auto on before reopening an auto session"
                 );
                 let provider = Ollama::connect(
                     cfg.backend,
@@ -526,6 +892,7 @@ impl Chat {
                 self.cfg.tools_enabled = cfg.tools_enabled;
                 self.allow_write = cfg.allow_write && cfg.profile == "coding";
                 self.allow_tasks = cfg.allow_tasks && self.allow_write;
+                self.approval_policy = cfg.approval_policy;
                 self.mcp = None;
                 self.provider = provider;
                 self.active = Some(pair);
@@ -556,7 +923,7 @@ impl Chat {
         }
         Ok(())
     }
-    fn command(&mut self, line: &str, input: &mut impl BufRead) -> Result<bool> {
+    fn command(&mut self, line: &str, input: &mut ConsoleInput) -> Result<bool> {
         let (cmd, arg) = line
             .trim()
             .split_once(char::is_whitespace)
@@ -565,7 +932,80 @@ impl Chat {
         match cmd {
             "/exit" | "/quit" => return Ok(false),
             "/help" => help(),
-            "/status" => self.describe(),
+            "/status" | "/config" => self.describe(),
+            "/usage" => match &self.active {
+                Some((_, s)) => println!(
+                    "Session {}\n  model turns: {}\n  tool calls: {}\n  prompt tokens (reported): {}\n  generated tokens (reported): {}",
+                    s.id,
+                    s.model_turns,
+                    s.tool_calls,
+                    s.prompt_tokens_reported,
+                    s.generated_tokens_reported
+                ),
+                None => println!("No active session yet; send a prompt first."),
+            },
+            "/dfiir" => self.dfiir(arg)?,
+            "/approve" => {
+                ensure!(arg.is_empty(), "usage: /approve");
+                self.resolve_approval(true, "")?;
+            }
+            "/deny" => self.resolve_approval(false, arg)?,
+            "/skill" => {
+                let mut parts = arg.split_whitespace();
+                let sub = parts.next().unwrap_or("");
+                let name = parts.next().unwrap_or("").to_ascii_lowercase();
+                match sub {
+                    "create" => {
+                        let path = crate::skill_path(&name)?;
+                        println!(
+                            "Paste the skill content for '{name}'. Finish with a line containing only /end (or /cancel)."
+                        );
+                        let mut text = String::new();
+                        loop {
+                            let Some(line) = read_input(input, "skill> ")? else {
+                                bail!("input closed; skill not saved");
+                            };
+                            match line.trim() {
+                                "/end" => break,
+                                "/cancel" => {
+                                    println!("Cancelled.");
+                                    return Ok(true);
+                                }
+                                _ => {}
+                            }
+                            ensure!(
+                                text.len() + line.len() < 65_536,
+                                "skill exceeds 64 KiB; shorten it"
+                            );
+                            text.push_str(&line);
+                            text.push('\n');
+                        }
+                        ensure!(!text.trim().is_empty(), "empty skill not saved");
+                        if let Some(dir) = path.parent() {
+                            std::fs::create_dir_all(dir)?;
+                        }
+                        std::fs::write(&path, text)?;
+                        self.new_session();
+                        println!("Skill '{name}' saved. It loads automatically under /dfir on.");
+                    }
+                    "list" => {
+                        let names = crate::list_custom_skills();
+                        if names.is_empty() {
+                            println!("No custom skills. Use /skill create <name>.");
+                        }
+                        for n in names {
+                            println!("  {n}");
+                        }
+                    }
+                    "delete" => {
+                        let path = crate::skill_path(&name)?;
+                        std::fs::remove_file(&path).context("skill not found")?;
+                        self.new_session();
+                        println!("Skill '{name}' deleted.");
+                    }
+                    _ => bail!("usage: /skill create <name> | list | delete <name>"),
+                }
+            }
             "/kdft" => {
                 let p = bianka::dfir::configure_kdft(&self.workspace, arg)?;
                 println!(
@@ -788,6 +1228,7 @@ impl Chat {
                     if !enabled {
                         self.allow_write = false;
                         self.allow_tasks = false;
+                        self.approval_policy = ApprovalPolicy::ReadOnly;
                     }
                     self.save_settings()?;
                     self.new_session();
@@ -805,9 +1246,42 @@ impl Chat {
                     self.cfg.save(&self.base)?;
                     self.allow_write = false;
                     self.allow_tasks = false;
+                    self.approval_policy = ApprovalPolicy::ReadOnly;
                     self.new_session();
                     println!("Workspace: {}", safe(&self.workspace.to_string_lossy()));
                 }
+            }
+            "/dfir" if arg.eq_ignore_ascii_case("on") => {
+                self.cfg.profile = "dfir".into();
+                self.cfg.tools_enabled = true;
+                self.allow_write = false;
+                self.allow_tasks = false;
+                self.approval_policy = ApprovalPolicy::ReadOnly;
+                self.cfg.save(&self.base)?;
+                self.new_session();
+                println!(
+                    "DFIR ON: security skills, forensic tools (partitions/E01, disk, logs, timelines) active; evidence stays read-only. Use /dfir skills to list them."
+                );
+                match bianka::dfir::configure_kdft(&self.workspace, "") {
+                    Ok(p) => println!("KDFT ready: {}", safe(&p.to_string_lossy())),
+                    Err(_) => println!(
+                        "KDFT not found: place kdft.exe beside bianka.exe or run /kdft <path> to enable E01 partition reading."
+                    ),
+                }
+            }
+            "/dfir" if arg.eq_ignore_ascii_case("off") => {
+                self.cfg.profile = "general".into();
+                self.allow_write = false;
+                self.allow_tasks = false;
+                self.approval_policy = ApprovalPolicy::ReadOnly;
+                self.cfg.save(&self.base)?;
+                self.new_session();
+                println!("DFIR OFF: general read-only profile active.");
+            }
+            "/dfir" if arg.eq_ignore_ascii_case("skills") => {
+                println!(
+                    "Active DFIR pack:\n  dfir\n  evidence-validation\n  forensic-timeline\n  investigation-checkpoint\n  ioc-hunt\n  forensic-software-testing\n  active-directory-security\n  windows-security\n  linux-security\n  reverse-engineering\n  web-security\n  ctf-methodology\n  security-tutor\n  rust-development\n  kql-sentinel"
+                );
             }
             "/dfir" | "/investigate" | "/partitions" => {
                 let review = cmd == "/investigate";
@@ -836,6 +1310,7 @@ impl Chat {
                     );
                     self.allow_write = false;
                     self.allow_tasks = false;
+                    self.approval_policy = ApprovalPolicy::ReadOnly;
                     self.cfg.profile = "dfir".into();
                     self.cfg.save(&self.base)?;
                     self.new_session();
@@ -854,8 +1329,18 @@ impl Chat {
                         "usage: /profile general|dfir|coding"
                     );
                     self.cfg.profile = arg.into();
-                    self.allow_write = false;
-                    self.allow_tasks = false;
+                    if arg == "coding" {
+                        self.allow_write = true;
+                        self.allow_tasks = true;
+                        self.approval_policy = ApprovalPolicy::OnRequest;
+                        println!(
+                            "Coding tools use ask mode. Mutating tools pause for /approve or /deny."
+                        );
+                    } else {
+                        self.allow_write = false;
+                        self.allow_tasks = false;
+                        self.approval_policy = ApprovalPolicy::ReadOnly;
+                    }
                     self.cfg.save(&self.base)?;
                     self.new_session();
                 }
@@ -868,6 +1353,7 @@ impl Chat {
                             "enable coding profile and tools first"
                         );
                         self.allow_write = true;
+                        self.approval_policy = ApprovalPolicy::OnRequest;
                         println!(
                             "Writes enabled for this workspace until reset; existing files require matching SHA-256."
                         );
@@ -875,6 +1361,7 @@ impl Chat {
                     "off" => {
                         self.allow_write = false;
                         self.allow_tasks = false;
+                        self.approval_policy = ApprovalPolicy::ReadOnly;
                     }
                     _ => bail!("usage: /write on|off"),
                 };
@@ -915,7 +1402,7 @@ impl Chat {
                     "openai" => Some("https://api.openai.com/v1"),
                     "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
                     "claude" => Some("https://api.anthropic.com/v1"),
-                    "zen" => Some("https://opencode.ai/inference/openai/v1"),
+                    "zen" | "opencode" => Some("https://opencode.ai/inference/openai/v1"),
                     _ => arg.strip_prefix("openai "),
                 } {
                     next.backend = Backend::Openai;
@@ -937,6 +1424,46 @@ impl Chat {
                     self.cfg.backend
                 );
             }
+            "/permissions" => {
+                if arg.is_empty() {
+                    println!("{:?}", self.approval_policy);
+                } else {
+                    match arg {
+                        "read-only" | "readonly" | "off" => {
+                            self.allow_write = false;
+                            self.allow_tasks = false;
+                            self.approval_policy = ApprovalPolicy::ReadOnly;
+                        }
+                        "ask" | "on-request" => {
+                            ensure!(
+                                self.cfg.profile == "coding" && self.cfg.tools_enabled,
+                                "use /profile coding before enabling coding permissions"
+                            );
+                            self.allow_write = true;
+                            self.allow_tasks = true;
+                            self.approval_policy = ApprovalPolicy::OnRequest;
+                            println!(
+                                "Ask mode enabled. Each write, edit, directory creation, task or native process pauses for /approve or /deny."
+                            );
+                        }
+                        "auto" => {
+                            ensure!(
+                                self.cfg.profile == "coding" && self.cfg.tools_enabled,
+                                "use /profile coding before enabling auto; DFIR remains read-only"
+                            );
+                            self.allow_write = true;
+                            self.allow_tasks = true;
+                            self.approval_policy = ApprovalPolicy::Auto;
+                            self.cfg.max_turns = self.cfg.max_turns.max(100);
+                            println!(
+                                "Auto enabled for this trusted coding workspace. Native project processes and edits run without per-call prompts. Project code is not an OS sandbox."
+                            );
+                        }
+                        _ => bail!("usage: /permissions read-only|ask|auto"),
+                    }
+                    self.new_session();
+                }
+            }
             "/auto" => {
                 match arg {
                     "on" => {
@@ -946,14 +1473,16 @@ impl Chat {
                         );
                         self.allow_write = true;
                         self.allow_tasks = true;
+                        self.approval_policy = ApprovalPolicy::Auto;
                         self.cfg.max_turns = self.cfg.max_turns.max(100);
                         println!(
-                            "Auto enabled for this trusted coding workspace. Docker scripts can change or delete any project file. No prompts. Project builds may execute local code; not an OS sandbox."
+                            "Auto enabled for this trusted coding workspace. Native project processes and edits run without per-call prompts. Project code is not an OS sandbox."
                         );
                     }
                     "off" => {
                         self.allow_write = false;
                         self.allow_tasks = false;
+                        self.approval_policy = ApprovalPolicy::ReadOnly;
                     }
                     _ => bail!("usage: /auto on|off"),
                 }
@@ -1047,12 +1576,12 @@ pub(super) fn start(options: Startup) -> Result<i32> {
     } = options;
     let default_state = state.is_none();
     let state = state.map_or_else(home_state, Ok)?;
+    crate::set_skills_dir(&state);
     let explicit_workspace = workspace.is_some();
     let mut root = Workspace::new(&workspace.map_or_else(std::env::current_dir, Ok)?, false)?
         .root()
         .to_path_buf();
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
+    let mut input = ConsoleInput::new()?;
     // When launched from the home directory, reuse the last explicitly selected safe workspace.
     if !explicit_workspace
         && check_state_outside_workspace(&state, &root).is_err()
@@ -1143,7 +1672,7 @@ pub(super) fn start(options: Startup) -> Result<i32> {
     }
     if auto {
         println!(
-            "Coding auto ON for trusted workspace. Docker scripts can change or delete any project file without approval; not an OS sandbox."
+            "Coding auto ON for trusted workspace. Native project processes and edits run without per-call approval; project code is not an OS sandbox."
         );
     }
     cfg.validate(cloud)?;
@@ -1158,6 +1687,11 @@ pub(super) fn start(options: Startup) -> Result<i32> {
         active: None,
         allow_write: auto,
         allow_tasks: auto,
+        approval_policy: if auto {
+            ApprovalPolicy::Auto
+        } else {
+            ApprovalPolicy::ReadOnly
+        },
         cloud,
         selecting: false,
         startup_reasoning: reasoning,
@@ -1236,4 +1770,45 @@ pub(super) fn start(options: Startup) -> Result<i32> {
     }
     println!("Goodbye.");
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slash_completion_covers_commands_and_options() {
+        let (start, commands) = complete_line("/perm", 5);
+        assert_eq!(start, 0);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].replacement, "/permissions ");
+
+        let (start, options) = complete_line("/profile c", 10);
+        assert_eq!(start, 9);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].replacement, "coding ");
+
+        let (_, dfir) = complete_line("/dfiir ", 7);
+        assert!(dfir.iter().any(|item| item.replacement == "partitions "));
+        let (_, profile) = complete_line("/dfir ", 6);
+        assert!(profile.iter().any(|item| item.replacement == "on "));
+        assert!(complete_line("ordinary text", 13).1.is_empty());
+    }
+
+    #[test]
+    fn input_highlighter_uses_cream_yellow_and_resets() {
+        let highlighted = ReplHelper.highlight("/status", 7);
+        assert!(highlighted.starts_with(CREAM_YELLOW));
+        assert!(highlighted.ends_with(RESET_COLOR));
+        assert!(highlighted.contains("/status"));
+    }
+
+    #[test]
+    fn dfir_profile_contains_the_bundled_security_pack() {
+        let prompt = Profile::Dfir.system();
+        assert!(prompt.contains("## Evidence validation"));
+        assert!(prompt.contains("## Forensic timeline"));
+        assert!(prompt.contains("## Windows security"));
+        assert!(prompt.contains("never broaden workspace scope"));
+    }
 }

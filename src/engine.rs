@@ -1,6 +1,6 @@
 use crate::{
     provider::Provider,
-    session::{PendingCall, Session, Status, Store},
+    session::{ApprovalPolicy, PendingCall, Session, Status, Store},
     tools::{Workspace, definitions},
 };
 use anyhow::{Context, Result, ensure};
@@ -87,6 +87,7 @@ fn parse_response(response: &Value) -> Result<(Value, Vec<PendingCall>)> {
                 name,
                 arguments,
                 started: false,
+                approved: false,
             });
         }
     }
@@ -107,12 +108,19 @@ fn pause(store: &Store, session: &mut Session, reason: String) -> Result<()> {
 
 /// A model turn is persisted before any tool executes. An interrupted Started
 /// operation is not replayed; its outcome must be verified before proceeding.
+fn changes_host(name: &str) -> bool {
+    matches!(
+        name,
+        "write_file" | "replace_text" | "create_directory" | "run_task" | "run_process"
+    )
+}
+
 fn drain_pending(
     store: &Store,
     session: &mut Session,
     workspace: &Workspace,
     mcp: Option<&crate::mcp::Client>,
-) -> Result<()> {
+) -> Result<bool> {
     while !session.pending.is_empty() {
         let call = session.pending[0].clone();
         let start = Instant::now();
@@ -120,6 +128,22 @@ fn drain_pending(
             store.event("tool_interrupted",json!({"name":call.name,"arguments":call.arguments,"outcome":"unknown; not replayed"}))?;
             json!({"ok":false,"error":"A previous process stopped after this operation was marked started. It may or may not have executed; not replayed. Verify current state before retrying.","outcome_unknown":true})
         } else {
+            if changes_host(&call.name)
+                && session.settings.approval_policy == ApprovalPolicy::OnRequest
+                && !call.approved
+            {
+                let reason = format!(
+                    "approval required for {} with arguments {}; use /approve or /deny",
+                    call.name, call.arguments
+                );
+                pause(store, session, reason.clone())?;
+                store.event(
+                    "tool_approval_requested",
+                    json!({"name":call.name,"arguments":call.arguments}),
+                )?;
+                eprintln!("[approval] {}", console_text(&reason));
+                return Ok(false);
+            }
             session.pending[0].started = true;
             store.save(session)?;
             store.event(
@@ -132,12 +156,12 @@ fn drain_pending(
                     mcp.context("MCP unavailable")
                         .and_then(|client| client.call(key, &call.arguments))
                         .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}))
-                } else if matches!(call.name.as_str(), "run_task" | "run_shell")
+                } else if matches!(call.name.as_str(), "run_task" | "run_process")
                     && session.settings.allow_tasks
                     && session.settings.allow_write
                     && session.settings.profile == "coding"
                 {
-                    if call.name == "run_shell" {
+                    if call.name == "run_process" {
                         crate::terminal::execute(workspace.root(), &call.arguments)
                     } else {
                         crate::tasks::execute(workspace.root(), &call.arguments)
@@ -167,7 +191,7 @@ fn drain_pending(
             start.elapsed().as_millis()
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Run until final answer, a configured budget, or a recoverable provider error.
@@ -237,7 +261,9 @@ pub fn run_with_mcp<P: Provider>(
         json!({"max_turns":max_turns,"history_bytes":session.settings.history_bytes}),
     )?;
     for _ in 0..max_turns {
-        drain_pending(store, session, &workspace, mcp)?;
+        if !drain_pending(store, session, &workspace, mcp)? {
+            return Ok(());
+        }
         let size = serde_json::to_vec(&session.messages)?.len();
         if size > session.settings.history_bytes {
             let reason = format!(
@@ -333,7 +359,9 @@ pub fn run_with_mcp<P: Provider>(
             crate::art::assistant_answer(&console_text(&answer), true);
         }
     }
-    drain_pending(store, session, &workspace, mcp)?;
+    if !drain_pending(store, session, &workspace, mcp)? {
+        return Ok(());
+    }
     let reason = format!("model turn budget reached ({max_turns}); resume to continue");
     pause(store, session, reason.clone())?;
     eprintln!("[paused] {reason}");

@@ -4,6 +4,29 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write};
 use tempfile::tempdir;
+
+#[test]
+fn bounded_raw_disk_read_reports_exact_bytes_and_limits() {
+    let t = tempdir().unwrap();
+    let bytes: Vec<u8> = (0..=255).cycle().take(1024).collect();
+    fs::write(t.path().join("disk.raw"), &bytes).unwrap();
+    let w = Workspace::new(t.path(), false).unwrap();
+    let result = w.execute(
+        "read_disk",
+        &json!({"path":"disk.raw","offset":512,"length":16}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["bytes_read"], 16);
+    assert_eq!(result["hex"], "000102030405060708090a0b0c0d0e0f");
+    assert_eq!(result["coverage_complete"], true);
+    assert_eq!(
+        w.execute(
+            "read_disk",
+            &json!({"path":"disk.raw","offset":0,"length":65537})
+        )["ok"],
+        false
+    );
+}
 const EPOCH: u64 = 116_444_736_000_000_000;
 fn put16(b: &mut [u8], o: usize, n: u16) {
     b[o..o + 2].copy_from_slice(&n.to_le_bytes());

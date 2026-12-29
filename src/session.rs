@@ -19,6 +19,26 @@ pub enum Status {
     Completed,
 }
 
+/// Operator policy for tools that can change files or execute project code.
+///
+/// This is stored in the checkpoint so a resumed session cannot silently gain
+/// a broader permission than the operator selected. Interactive launch grants
+/// are still held separately and must be re-authorized after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalPolicy {
+    ReadOnly,
+    OnRequest,
+    Auto,
+}
+
+// Checkpoints written before approval_policy existed already used allow_write
+// and allow_tasks as an unattended grant. Preserve that legacy behavior while
+// all newly-created sessions set the policy explicitly.
+fn legacy_approval_policy() -> ApprovalPolicy {
+    ApprovalPolicy::Auto
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     pub model: String,
@@ -39,6 +59,8 @@ pub struct Settings {
     pub allow_write: bool,
     #[serde(default)]
     pub allow_tasks: bool,
+    #[serde(default = "legacy_approval_policy")]
+    pub approval_policy: ApprovalPolicy,
     #[serde(default)]
     pub cloud_authorized: bool,
 }
@@ -48,6 +70,8 @@ pub struct PendingCall {
     pub name: String,
     pub arguments: Value,
     pub started: bool,
+    #[serde(default)]
+    pub approved: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
