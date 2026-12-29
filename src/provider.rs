@@ -11,7 +11,12 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
 };
-use std::{io::Read, sync::mpsc, thread, time::Duration};
+use std::{
+    io::{BufRead, BufReader, Read},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 const MAX_RESPONSE: u64 = 16 * 1024 * 1024;
 
@@ -158,6 +163,7 @@ pub struct Ollama {
     backend: Backend,
     api_key: Option<String>,
     client: Client,
+    timeout_secs: u64,
     retries: u8,
     mode: ToolMode,
     allow_cloud: bool,
@@ -264,15 +270,14 @@ impl Ollama {
             }
         };
         ensure!(
-            (1..=86400).contains(&timeout_secs),
-            "timeout must be 1..86400 seconds"
+            timeout_secs <= 86400,
+            "timeout must be 0 (off) or 1..86400 seconds"
         );
         ensure!(retries <= 5, "at most 5 retries are supported");
         let client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(timeout_secs))
             .build()
             .context("create HTTP client")?;
         Ok(Self {
@@ -280,6 +285,7 @@ impl Ollama {
             backend,
             api_key,
             client,
+            timeout_secs,
             retries,
             mode: ToolMode::Auto,
             allow_cloud: cloud,
@@ -409,52 +415,62 @@ impl Ollama {
             let mode = self.art;
             let inference = matches!(path, "api/chat" | "chat/completions");
             let timer = thread::spawn(move || art::heartbeat(heartbeat, mode, inference));
-            let result = (|| -> Result<(StatusCode, Vec<u8>)> {
-                let request = match body {
-                    Some(data) => self.client.post(url.clone()).json(data),
-                    None => self.client.get(url.clone()),
-                };
-                let request = if path == "api/show" {
-                    request.timeout(Duration::from_secs(10))
-                } else {
-                    request
-                };
-                let request = if let Some(key) = &self.api_key {
-                    request.bearer_auth(key)
-                } else {
-                    request
-                };
-                let response = request.send().context("provider request failed")?;
-                let status = response.status();
-                let mut bytes = Vec::new();
-                response
-                    .take(MAX_RESPONSE + 1)
-                    .read_to_end(&mut bytes)
-                    .context("reading Ollama response failed")?;
-                ensure!(
-                    bytes.len() as u64 <= MAX_RESPONSE,
-                    "Ollama response exceeds 16 MiB"
-                );
-                Ok((status, bytes))
-            })();
+            let streaming =
+                path == "api/chat" && body.and_then(|b| b["stream"].as_bool()) == Some(true);
+            let result = if streaming {
+                self.send_ollama_stream(url.clone(), body.cloned())
+            } else {
+                (|| -> Result<std::result::Result<Value, (StatusCode, Vec<u8>)>> {
+                    let request = match body {
+                        Some(data) => self.client.post(url.clone()).json(data),
+                        None => self.client.get(url.clone()),
+                    };
+                    let request = if path == "api/show" {
+                        request.timeout(Duration::from_secs(10))
+                    } else if self.timeout_secs > 0 {
+                        request.timeout(Duration::from_secs(self.timeout_secs))
+                    } else {
+                        request
+                    };
+                    let request = if let Some(key) = &self.api_key {
+                        request.bearer_auth(key)
+                    } else {
+                        request
+                    };
+                    let response = request.send().context("provider request failed")?;
+                    let status = response.status();
+                    let mut bytes = Vec::new();
+                    response
+                        .take(MAX_RESPONSE + 1)
+                        .read_to_end(&mut bytes)
+                        .context("reading Ollama response failed")?;
+                    ensure!(
+                        bytes.len() as u64 <= MAX_RESPONSE,
+                        "Ollama response exceeds 16 MiB"
+                    );
+                    if status.is_success() {
+                        let value: Value =
+                            serde_json::from_slice(&bytes).context("invalid JSON from Ollama")?;
+                        if let Some(error) = value.get("error") {
+                            let detail = error.to_string();
+                            let redacted = if let Some(key) = &self.api_key {
+                                detail.replace(key, "[redacted]")
+                            } else {
+                                detail
+                            };
+                            bail!("Provider error: {}", redacted);
+                        }
+                        Ok(Ok(value))
+                    } else {
+                        Ok(Err((status, bytes)))
+                    }
+                })()
+            };
             drop(stop);
             let _ = timer.join();
             match result {
-                Ok((status, bytes)) if status.is_success() => {
-                    let value: Value =
-                        serde_json::from_slice(&bytes).context("invalid JSON from Ollama")?;
-                    if let Some(error) = value.get("error") {
-                        let detail = error.to_string();
-                        let redacted = if let Some(key) = &self.api_key {
-                            detail.replace(key, "[redacted]")
-                        } else {
-                            detail
-                        };
-                        bail!("Provider error: {}", redacted);
-                    }
-                    return Ok(value);
-                }
-                Ok((status, bytes)) => {
+                Ok(Ok(value)) => return Ok(value),
+                Ok(Err((status, bytes))) => {
                     let transient = status.is_server_error()
                         || status == StatusCode::TOO_MANY_REQUESTS
                         || status == StatusCode::REQUEST_TIMEOUT;
@@ -473,13 +489,7 @@ impl Ollama {
                 Err(error) => {
                     // A timed-out inference may still be running on the server.
                     // Do not immediately send the same long task again.
-                    if inference
-                        && error.chain().any(|cause| {
-                            cause
-                                .downcast_ref::<reqwest::Error>()
-                                .is_some_and(reqwest::Error::is_timeout)
-                        })
-                    {
+                    if inference && is_timeout_error(&error) {
                         return Err(error.context(
                             "model request timed out; inspect the server before resuming",
                         ));
@@ -494,9 +504,226 @@ impl Ollama {
         }
         unreachable!()
     }
+
+    fn send_ollama_stream(
+        &self,
+        url: Url,
+        body: Option<Value>,
+    ) -> Result<std::result::Result<Value, (StatusCode, Vec<u8>)>> {
+        enum StreamEvent {
+            Chunk(Value),
+            HttpErr(StatusCode, Vec<u8>),
+            Done,
+            Err(anyhow::Error),
+        }
+        let client = self.client.clone();
+        let api_key = self.api_key.clone();
+        let (tx, rx) = mpsc::channel::<StreamEvent>();
+        thread::spawn(move || {
+            let mut request = client.post(url);
+            if let Some(data) = body {
+                request = request.json(&data);
+            }
+            if let Some(key) = &api_key {
+                request = request.bearer_auth(key);
+            }
+            let response = match request.send().context("provider request failed") {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(StreamEvent::Err(e));
+                    return;
+                }
+            };
+            let status = response.status();
+            if !status.is_success() {
+                let mut bytes = Vec::new();
+                if let Err(e) = response
+                    .take(MAX_RESPONSE + 1)
+                    .read_to_end(&mut bytes)
+                    .context("reading Ollama response failed")
+                {
+                    let _ = tx.send(StreamEvent::Err(e));
+                    return;
+                }
+                let _ = tx.send(StreamEvent::HttpErr(status, bytes));
+                return;
+            }
+            let mut reader = BufReader::new(response.take(MAX_RESPONSE + 1));
+            let mut line = String::new();
+            let mut total_bytes: u64 = 0;
+            loop {
+                line.clear();
+                match reader
+                    .read_line(&mut line)
+                    .context("reading Ollama response failed")
+                {
+                    Ok(0) => {
+                        let _ = tx.send(StreamEvent::Done);
+                        return;
+                    }
+                    Ok(n) => {
+                        total_bytes += n as u64;
+                        if total_bytes > MAX_RESPONSE {
+                            let _ = tx.send(StreamEvent::Err(anyhow::anyhow!(
+                                "Ollama response exceeds 16 MiB"
+                            )));
+                            return;
+                        }
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        match serde_json::from_str::<Value>(trimmed)
+                            .context("invalid JSON from Ollama")
+                        {
+                            Ok(chunk) => {
+                                if tx.send(StreamEvent::Chunk(chunk)).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = tx.send(StreamEvent::Err(e));
+                                return;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(StreamEvent::Err(e));
+                        return;
+                    }
+                }
+            }
+        });
+
+        let mut chunks = Vec::new();
+        let idle = (self.timeout_secs > 0).then(|| Duration::from_secs(self.timeout_secs));
+        loop {
+            let event = match idle {
+                Some(dur) => match rx.recv_timeout(dur) {
+                    Ok(ev) => ev,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "no response chunk within idle timeout",
+                        )
+                        .into());
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        bail!("stream reader terminated unexpectedly");
+                    }
+                },
+                None => rx.recv().context("stream reader terminated unexpectedly")?,
+            };
+            match event {
+                StreamEvent::Chunk(chunk) => chunks.push(chunk),
+                StreamEvent::HttpErr(status, bytes) => {
+                    ensure!(
+                        bytes.len() as u64 <= MAX_RESPONSE,
+                        "Ollama response exceeds 16 MiB"
+                    );
+                    return Ok(Err((status, bytes)));
+                }
+                StreamEvent::Done => break,
+                StreamEvent::Err(e) => return Err(e),
+            }
+        }
+        merge_ollama_chunks(chunks, self.api_key.as_deref()).map(Ok)
+    }
 }
 
 /// Convert persisted canonical tool messages into OpenAI's call-ID protocol.
+fn is_timeout_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout)
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::TimedOut)
+    })
+}
+
+/// Merge parsed Ollama NDJSON chunks into the canonical final response object.
+fn merge_ollama_chunks(chunks: Vec<Value>, api_key: Option<&str>) -> Result<Value> {
+    let mut role = String::from("assistant");
+    let mut content = String::new();
+    let mut thinking = String::new();
+    let mut tool_calls: Vec<Value> = Vec::new();
+    let mut last: Option<Value> = None;
+    for chunk in chunks {
+        if let Some(error) = chunk.get("error") {
+            let detail = error.to_string();
+            let redacted = if let Some(key) = api_key {
+                detail.replace(key, "[redacted]")
+            } else {
+                detail
+            };
+            bail!("Provider error: {}", redacted);
+        }
+        if let Some(msg) = chunk.get("message") {
+            if let Some(r) = msg.get("role").and_then(Value::as_str)
+                && !r.is_empty()
+            {
+                role = r.to_owned();
+            }
+            if let Some(c) = msg.get("content").and_then(Value::as_str) {
+                content.push_str(c);
+            }
+            if let Some(t) = msg.get("thinking").and_then(Value::as_str) {
+                thinking.push_str(t);
+            }
+            if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                tool_calls.extend(calls.iter().cloned());
+            }
+        }
+        last = Some(chunk);
+    }
+    let mut final_val = last.context("empty response from Ollama")?;
+    let mut msg = final_val
+        .get("message")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    msg["role"] = json!(role);
+    msg["content"] = json!(content);
+    if !thinking.is_empty() {
+        msg["thinking"] = json!(thinking);
+    }
+    if !tool_calls.is_empty() {
+        msg["tool_calls"] = json!(tool_calls);
+    }
+    final_val["message"] = msg;
+    Ok(final_val)
+}
+
+#[cfg(test)]
+fn read_ollama_stream(reader: impl Read, api_key: Option<&str>) -> Result<Value> {
+    let mut reader = BufReader::new(reader.take(MAX_RESPONSE + 1));
+    let mut line = String::new();
+    let mut total_bytes: u64 = 0;
+    let mut chunks = Vec::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_line(&mut line)
+            .context("reading Ollama response failed")?;
+        if n == 0 {
+            break;
+        }
+        total_bytes += n as u64;
+        ensure!(
+            total_bytes <= MAX_RESPONSE,
+            "Ollama response exceeds 16 MiB"
+        );
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        chunks.push(serde_json::from_str(trimmed).context("invalid JSON from Ollama")?);
+    }
+    merge_ollama_chunks(chunks, api_key)
+}
+
 fn openai_history(messages: &[Value]) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     let mut pending = std::collections::VecDeque::new();
@@ -599,7 +826,7 @@ impl Provider for Ollama {
         if self.backend == Backend::Openai {
             return self.openai_chat(model, messages, tools);
         }
-        let mut body = json!({"model":model, "messages":messages, "stream":false});
+        let mut body = json!({"model":model, "messages":messages, "stream":true});
         let reasoning = self.apply_reasoning(model, &mut body);
         if let Some(ctx) = num_ctx {
             body["options"] = json!({"num_ctx": ctx});
@@ -661,5 +888,32 @@ mod tests {
             assert!(endpoint(bad).is_err(), "{bad}");
         }
         assert!(validate_model("a:cloud").is_err());
+    }
+
+    #[test]
+    fn ollama_stream_merges_ndjson_chunks() {
+        let ndjson = concat!(
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"step 1 \"},\"done\":false}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"Hel\",\"thinking\":\"step 2\"},\"done\":false}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"lo!\",\"tool_calls\":[{\"function\":{\"name\":\"list_files\",\"arguments\":{}}}]},\"done\":false}\n",
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":42,\"eval_count\":12}\n",
+        );
+        let merged = read_ollama_stream(ndjson.as_bytes(), None).unwrap();
+        assert_eq!(merged["done"], true);
+        assert_eq!(merged["done_reason"], "stop");
+        assert_eq!(merged["prompt_eval_count"], 42);
+        assert_eq!(merged["eval_count"], 12);
+        assert_eq!(merged["message"]["role"], "assistant");
+        assert_eq!(merged["message"]["content"], "Hello!");
+        assert_eq!(merged["message"]["thinking"], "step 1 step 2");
+        assert_eq!(
+            merged["message"]["tool_calls"][0]["function"]["name"],
+            "list_files"
+        );
+    }
+
+    #[test]
+    fn zero_timeout_is_allowed_for_no_limit() {
+        assert!(Ollama::new("http://127.0.0.1:11434", 0, 0).is_ok());
     }
 }

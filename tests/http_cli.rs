@@ -146,7 +146,7 @@ fn actual_cli_native_http_tool_round_trip_and_continue() {
     let r = requests.lock().unwrap();
     assert_eq!(r.len(), 3);
     assert!(r[0].0.starts_with("POST /api/chat "));
-    assert_eq!(r[0].1["stream"], false);
+    assert_eq!(r[0].1["stream"], true);
     assert_eq!(r[0].1["options"]["num_ctx"], 163840);
     assert!(
         r[0].1["tools"]
