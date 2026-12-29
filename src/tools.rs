@@ -47,7 +47,7 @@ pub fn definitions(allow_write: bool) -> Vec<Value> {
         ),
         function(
             "read_file",
-            "Read UTF-8 text lines (also decompress .gz). Returns 1-based line numbers and coverage limits.",
+            "Read UTF-8 text lines (also decompress .gz). Never use for disk images; use partition_table instead. Returns 1-based line numbers and coverage limits.",
             &["path"],
             json!({
             "path":str_prop("Workspace-relative regular file"), "start_line":int_prop("First line, default 1"), "max_lines":int_prop("1..100, default 40")}),
@@ -58,6 +58,12 @@ pub fn definitions(allow_write: bool) -> Vec<Value> {
             &["query"],
             json!({
             "path":str_prop("Relative file or directory, default '.'"),"query":str_prop("Literal text or regex, max 4096 bytes"),"regex":bool_prop("Interpret query as Rust regex (default false)"),"case_sensitive":bool_prop("Default true"),"suffix":str_prop("Optional case-insensitive filename suffix, e.g. '.log'"),"max_matches":int_prop("Returned matches, 1..100, default 40"),"max_files":int_prop("1..100000, default 10000"),"max_bytes":int_prop("Total decompressed bytes scanned, 1..8589934592, default 536870912"),"count_all":bool_prop("Continue scanning after match-return cap, default false")}),
+        ),
+        function(
+            "partition_table",
+            "Read partition layout from a RAW disk image or segmented E01 using configured read-only Sleuth Kit mmls. Never decode E01 using read_file. Requires a trusted BIANKA_MMLS executable.",
+            &["path"],
+            json!({"path":str_prop("Workspace-relative first E01 segment or single RAW image")}),
         ),
         function(
             "sha256_file",
@@ -266,6 +272,7 @@ impl Workspace {
             "read_file" => args(arguments).and_then(|a| self.read(a)),
             "search_text" => args(arguments).and_then(|a| self.search(a)),
             "sha256_file" => args::<PathArgs>(arguments).and_then(|a| self.hash(a)),
+            "partition_table" => crate::dfir::disk::partition_table(self, arguments),
             other if crate::dfir::handles(other) => {
                 crate::dfir::execute(self, other, arguments, output)
             }
@@ -663,6 +670,10 @@ fn next_line(reader: &mut dyn BufRead, remaining: &mut u64) -> Result<Option<Lin
     Ok(Some(Line { bytes, truncated }))
 }
 fn text_reader(path: &Path) -> Result<Box<dyn BufRead>> {
+    ensure!(
+        !crate::dfir::disk::is_disk_image(path),
+        "Disk image is not text evidence; use partition_table with the first E01 or RAW image"
+    );
     let file = File::open(path)?;
     if path
         .extension()

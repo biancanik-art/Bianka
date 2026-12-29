@@ -1,5 +1,6 @@
 //! Offline forensic artifact adapters and UTC timeline export. Source files are
 //! opened read-only; generated reports belong in the harness state directory.
+pub(crate) mod disk;
 mod ntfs;
 mod timeline;
 use crate::tools::Workspace;

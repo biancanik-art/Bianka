@@ -863,7 +863,8 @@ mod windows_console {
             CONSOLE_SCREEN_BUFFER_INFO, ENABLE_PROCESSED_OUTPUT,
             ENABLE_VIRTUAL_TERMINAL_PROCESSING, FOREGROUND_BLUE, FOREGROUND_GREEN,
             FOREGROUND_INTENSITY, FOREGROUND_RED, GetConsoleMode, GetConsoleScreenBufferInfo,
-            GetStdHandle, STD_ERROR_HANDLE, SetConsoleMode, SetConsoleTextAttribute,
+            GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
+            SetConsoleTextAttribute,
         },
     };
 
@@ -877,9 +878,19 @@ mod windows_console {
 
     impl Console {
         pub(super) fn probe() -> Option<Self> {
+            Self::probe_stream(true)
+        }
+
+        pub(super) fn probe_stream(stderr: bool) -> Option<Self> {
             // SAFETY: GetStdHandle requires no pointer parameters. The returned
             // handle is borrowed and never closed by this module.
-            let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+            let handle = unsafe {
+                GetStdHandle(if stderr {
+                    STD_ERROR_HANDLE
+                } else {
+                    STD_OUTPUT_HANDLE
+                })
+            };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
                 return None;
             }
@@ -913,18 +924,23 @@ mod windows_console {
         // API for the static frame instead. The user's background and other
         // attribute bits are preserved, and all attributes are restored on drop.
         pub(super) fn native_magenta(&self) -> Option<ColorGuard> {
+            self.native_color(FOREGROUND_RED | FOREGROUND_BLUE)
+        }
+
+        pub(super) fn native_cyan(&self) -> Option<ColorGuard> {
+            self.native_color(FOREGROUND_GREEN | FOREGROUND_BLUE)
+        }
+
+        fn native_color(&self, foreground: u16) -> Option<ColorGuard> {
             if self.vt {
                 return None;
             }
             let original = self.info()?.wAttributes;
             let foreground_mask =
                 FOREGROUND_RED | FOREGROUND_GREEN | FOREGROUND_BLUE | FOREGROUND_INTENSITY;
-            let magenta = (original & !foreground_mask)
-                | FOREGROUND_RED
-                | FOREGROUND_BLUE
-                | FOREGROUND_INTENSITY;
+            let color = (original & !foreground_mask) | foreground | FOREGROUND_INTENSITY;
             // SAFETY: valid console handle and documented WORD character attributes.
-            if unsafe { SetConsoleTextAttribute(self.handle, magenta) } == 0 {
+            if unsafe { SetConsoleTextAttribute(self.handle, color) } == 0 {
                 return None;
             }
             Some(ColorGuard {
@@ -953,6 +969,39 @@ mod windows_console {
         }
     }
 }
+const BRIGHT_CYAN: &str = "\x1b[96m";
+
+/// Color only visible assistant content; never alter checkpoint or piped output.
+pub fn assistant_answer(answer: &str, stderr: bool) {
+    let terminal = if stderr {
+        io::stderr().is_terminal()
+    } else {
+        io::stdout().is_terminal()
+    };
+    let enabled =
+        terminal && color_enabled() && !std::env::var("TERM").is_ok_and(|t| t == "dumb");
+    #[cfg(windows)]
+    let console = enabled
+        .then(|| windows_console::Console::probe_stream(stderr))
+        .flatten();
+    #[cfg(windows)]
+    let ansi = console.as_ref().is_some_and(|c| c.vt);
+    #[cfg(windows)]
+    let _native = console.as_ref().and_then(|c| c.native_cyan());
+    #[cfg(not(windows))]
+    let ansi = enabled && std::env::var("TERM").is_ok_and(|t| !t.is_empty());
+    let (color, reset) = if ansi {
+        (BRIGHT_CYAN, RESET_FOREGROUND)
+    } else {
+        ("", "")
+    };
+    if stderr {
+        eprintln!("{color}[assistant] {answer}{reset}");
+    } else {
+        println!("{color}{answer}{reset}");
+    }
+}
+
 fn draw(
     out: &mut impl Write,
     frame: &Frame,

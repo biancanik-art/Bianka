@@ -72,7 +72,7 @@ fn executable(name: &str, workspace: &Path) -> Result<PathBuf> {
     }
     bail!("trusted executable {name} not found on PATH outside workspace")
 }
-fn collect(mut input: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
+pub(crate) fn collect(mut input: impl Read + Send + 'static) -> mpsc::Receiver<(String, bool)> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();

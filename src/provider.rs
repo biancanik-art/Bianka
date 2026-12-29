@@ -464,6 +464,19 @@ impl Ollama {
                     eprintln!("[provider] transient HTTP {status}; retrying");
                 }
                 Err(error) => {
+                    // A timed-out inference may still be running on the server.
+                    // Do not immediately send the same long task again.
+                    if inference
+                        && error.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<reqwest::Error>()
+                                .is_some_and(reqwest::Error::is_timeout)
+                        })
+                    {
+                        return Err(error.context(
+                            "model request timed out; inspect the server before resuming",
+                        ));
+                    }
                     if attempt == self.retries {
                         return Err(error);
                     }

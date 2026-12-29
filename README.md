@@ -1,4 +1,4 @@
-# Bianka 0.4.3
+# Bianka 0.4.4
 
 An independent, local-first Rust CLI model harness for DFIR and development. Formerly KHarness. Bianka talks to your existing Ollama server; it neither replaces Ollama nor changes its installation or model files. Optional cloud inference and OpenAI-compatible endpoints are explicitly enabled per launch.
 
@@ -250,3 +250,43 @@ Timeouts, heartbeat and retries help recover API failures. No history is silentl
 ## Verification
 
 See `TEST_RESULTS.md` for actual unit, mock HTTP and synthetic evidence tests. No real Ollama model ran in the development environment. The source is built and tested on Linux with synthetic HTTP fixtures; Windows/macOS execution and real cloud/local model inference remain for CI or target-machine testing.
+
+
+## Partition layouts and stalled local requests (0.4.4)
+
+Assistant content is bright cyan in interactive terminals (including Windows
+PowerShell); waiting art remains fuchsia. Redirected output stays plain.
+Set NO_COLOR to a nonempty value to disable both colors.
+
+The read-only `partition_table` tool uses an independently installed, trusted
+Sleuth Kit `mmls` executable, with EWF support for E01. Download Sleuth Kit from
+https://www.sleuthkit.org/sleuthkit/download.php and confirm `mmls -i list` lists
+EWF support. Set BIANKA_MMLS outside Bianka before starting it; for example, if
+the installed executable is already on PowerShell's PATH:
+
+```powershell
+$env:BIANKA_MMLS = (Get-Command mmls.exe -ErrorAction Stop).Source
+bianka
+```
+
+Select the evidence directory via `/workspace`, and ask for the partition
+table of the first E01 segment or a single RAW/DD/IMG file. Bianka checks
+for gaps among present E01 through E99 files, refuses unsafe paths, uses
+fixed read-only arguments, and limits process time and output. It does not
+verify the complete EWF segment count, acquisition hashes, or filesystem
+content. EWF names beyond E99 and other disk formats need separate handling.
+Ordinary text reads/searches refuse recognized disk-image extensions;
+acquisition notes such as disk.E01.txt remain readable.
+
+A timed-out model inference is paused without immediately retrying the same
+request. Check `ollama ps` and Ollama's server log first. On Windows:
+
+```powershell
+Get-Content "$env:LOCALAPPDATA\Ollama\server.log" -Tail 30
+```
+
+In Bianka, `/status` displays the configured request timeout; `/timeout 1800`
+changes it to 30 minutes. Use `/resume` only if you intend to continue the
+same saved request. For a fresh focused request, use `/new`; this preserves
+the old session. An existing session that already contains binary tool output
+is not automatically rewritten.

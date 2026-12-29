@@ -400,6 +400,7 @@ impl Chat {
             self.cfg.reasoning().label()
         );
         println!("Waiting art: {} (/art to change)", self.cfg.art.label());
+        println!("Request timeout: {}s", self.cfg.timeout_secs);
         if let Some((_, s)) = &self.active {
             println!("Session: {} ({:?})\n", s.id, s.status);
         }
@@ -863,6 +864,7 @@ impl Chat {
                 );
                 self.cfg.timeout_secs = n;
                 self.update_limits()?;
+                println!("Request timeout: {n}s (saved).");
             }
             "/history" => {
                 let n = arg.parse::<usize>().context("usage: /history <bytes>")?;

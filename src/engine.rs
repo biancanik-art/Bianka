@@ -281,12 +281,12 @@ pub fn run<P: Provider>(
                 "session_completed",
                 json!({"model_turns":session.model_turns,"tool_calls":session.tool_calls}),
             )?;
-            println!("{}", console_text(&answer));
+            crate::art::assistant_answer(&console_text(&answer), false);
             return Ok(());
         }
         store.save(session)?;
         if !answer.trim().is_empty() {
-            eprintln!("[assistant] {}", console_text(&answer));
+            crate::art::assistant_answer(&console_text(&answer), true);
         }
     }
     drain_pending(store, session, &workspace)?;
