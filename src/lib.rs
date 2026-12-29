@@ -6,4 +6,5 @@ pub mod mcp;
 pub mod provider;
 pub mod session;
 pub mod tasks;
+pub mod terminal;
 pub mod tools;

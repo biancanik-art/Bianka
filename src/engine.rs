@@ -132,12 +132,16 @@ fn drain_pending(
                     mcp.context("MCP unavailable")
                         .and_then(|client| client.call(key, &call.arguments))
                         .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()}))
-                } else if call.name == "run_task"
+                } else if matches!(call.name.as_str(), "run_task" | "run_shell")
                     && session.settings.allow_tasks
                     && session.settings.allow_write
                     && session.settings.profile == "coding"
                 {
-                    crate::tasks::execute(workspace.root(), &call.arguments)
+                    if call.name == "run_shell" {
+                        crate::terminal::execute(workspace.root(), &call.arguments)
+                    } else {
+                        crate::tasks::execute(workspace.root(), &call.arguments)
+                    }
                 } else {
                     workspace.execute_with_output(&call.name, &call.arguments, Some(&store.path))
                 }
@@ -217,6 +221,7 @@ pub fn run_with_mcp<P: Provider>(
         && session.settings.profile == "coding"
     {
         tool_defs.push(crate::tasks::definition());
+        tool_defs.push(crate::terminal::definition());
     }
     if session.settings.tools_enabled && session.settings.profile == "dfir" {
         tool_defs.extend(crate::dfir::definitions());

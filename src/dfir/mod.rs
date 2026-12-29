@@ -2,6 +2,7 @@
 //! opened read-only; generated reports belong in the harness state directory.
 mod analysis;
 pub(crate) mod disk;
+pub use disk::configure as configure_kdft;
 mod ntfs;
 mod timeline;
 use crate::tools::Workspace;

@@ -52,7 +52,7 @@ fn recipe(task: &str) -> Result<(&'static str, &'static [&'static str])> {
         _ => bail!("task is not allowlisted"),
     }
 }
-fn executable(name: &str, workspace: &Path) -> Result<PathBuf> {
+pub(crate) fn executable(name: &str, workspace: &Path) -> Result<PathBuf> {
     let path = std::env::var_os("PATH").context("PATH unavailable")?;
     for dir in std::env::split_paths(&path) {
         if !dir.is_absolute() {

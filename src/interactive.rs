@@ -196,6 +196,9 @@ fn help() {
         r#"Commands
   /models              List models and select by number
   /cloud <on|off>      Authorize cloud inference for this launch
+  /kdft [absolute path]  Locate or select the trusted partition reader for this launch
+  /codex login|status    Sign in through the native Codex CLI
+  /codex [task]          Launch Codex in a trusted cloud coding workspace
   /mcp                 Manage trusted local tools in coding mode
   /provider <ollama|openai|claude|gemini|zen|openai URL>  Switch API backend (cloud requires opt-in)
   /auto <on|off>       Enable trusted coding writes and fixed build/test tasks
@@ -562,6 +565,14 @@ impl Chat {
             "/exit" | "/quit" => return Ok(false),
             "/help" => help(),
             "/status" => self.describe(),
+            "/kdft" => {
+                let p=bianka::dfir::configure_kdft(&self.workspace,arg)?;
+                println!("Partition reader selected for this launch: {}", safe(&p.to_string_lossy()));
+            }
+            "/codex" => {
+                let enabled=self.cloud && self.cfg.profile=="coding" && self.allow_tasks && self.allow_write;
+                bianka::terminal::codex(&self.workspace,arg,enabled)?;
+            }
             "/mcp" => {
                 if arg == "off" {
                     self.mcp = None;
@@ -730,6 +741,7 @@ impl Chat {
                     }
                     if self.allow_tasks {
                         defs.push(bianka::tasks::definition());
+                        defs.push(bianka::terminal::definition());
                     }
                     if let Some(client) = &self.mcp {
                         defs.extend(client.definitions());
@@ -922,7 +934,7 @@ impl Chat {
                         self.allow_tasks = true;
                         self.cfg.max_turns = self.cfg.max_turns.max(100);
                         println!(
-                            "Auto enabled for this trusted coding workspace. Fixed tasks and edits require no prompts. Project builds may execute local code; not an OS sandbox."
+                            "Auto enabled for this trusted coding workspace. Fixed tasks, Docker scripts and edits require no prompts. Project builds may execute local code; not an OS sandbox."
                         );
                     }
                     "off" => {
@@ -1117,7 +1129,7 @@ pub(super) fn start(options: Startup) -> Result<i32> {
     }
     if auto {
         println!(
-            "Coding auto ON for trusted workspace. Fixed tasks and edits run without per-call approval; not an OS sandbox."
+            "Coding auto ON for trusted workspace. Fixed tasks, Docker scripts and edits run without per-call approval; not an OS sandbox."
         );
     }
     cfg.validate(cloud)?;

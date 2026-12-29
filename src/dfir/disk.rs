@@ -102,8 +102,8 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
     let sibling =
         std::env::current_exe()?.with_file_name(if cfg!(windows) { "kdft.exe" } else { "kdft" });
     let mmls = std::env::var_os("BIANKA_MMLS");
-    let kdft = std::env::var_os("BIANKA_KDFT")
-        .map(PathBuf::from)
+    let kdft = OVERRIDE.read().unwrap().clone().or_else(|| std::env::var_os("BIANKA_KDFT")
+        .map(PathBuf::from))
         .or_else(|| (mmls.is_none() && sibling.is_file()).then_some(sibling));
     let use_kdft = kdft.is_some();
     let executable = kdft.or_else(|| mmls.map(PathBuf::from)).context(
@@ -188,6 +188,24 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
     }))
 }
 
+static OVERRIDE: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+
+pub fn configure(root: &Path, arg: &str) -> Result<PathBuf> {
+    let file = if arg.is_empty() {
+        let sibling=std::env::current_exe()?.with_file_name(if cfg!(windows) { "kdft.exe" } else { "kdft" });
+        if sibling.is_file() { sibling } else { crate::tasks::executable("kdft",root)? }
+    } else {
+        PathBuf::from(arg.trim_matches('"'))
+    };
+    ensure!(file.is_absolute(),"use an absolute KDFT path");
+    let file=file.canonicalize()?;
+    ensure!(file.is_file() && !file.starts_with(root),"select a trusted KDFT executable outside the workspace");
+    #[cfg(windows)]
+    ensure!(file.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")),"select kdft.exe");
+    *OVERRIDE.write().unwrap()=Some(file.clone());
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,3 +238,4 @@ mod tests {
         );
     }
 }
+
