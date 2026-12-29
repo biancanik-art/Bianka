@@ -99,11 +99,8 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
     let args: Args =
         serde_json::from_value(arguments.clone()).context("invalid image arguments")?;
     let (format, files) = image_files(workspace, &args.path)?;
-    let sibling = std::env::current_exe()?.with_file_name(if cfg!(windows) {
-        "kdft.exe"
-    } else {
-        "kdft"
-    });
+    let sibling =
+        std::env::current_exe()?.with_file_name(if cfg!(windows) { "kdft.exe" } else { "kdft" });
     let mmls = std::env::var_os("BIANKA_MMLS");
     let kdft = std::env::var_os("BIANKA_KDFT")
         .map(PathBuf::from)

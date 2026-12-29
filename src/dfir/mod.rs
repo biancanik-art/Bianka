@@ -324,7 +324,10 @@ fn infer(path: &Path) -> Option<Format> {
         Some(Format::Jsonl)
     } else if name.ends_with(".log")
         || name.ends_with(".txt")
-        || matches!(name, "syslog" | "messages" | "secure" | "auth" | "access_log" | "error_log")
+        || matches!(
+            name,
+            "syslog" | "messages" | "secure" | "auth" | "access_log" | "error_log"
+        )
         || name.rsplit_once('.').is_some_and(|(base, suffix)| {
             (base.ends_with(".log") || matches!(base, "syslog" | "messages" | "secure"))
                 && !suffix.is_empty()
@@ -895,7 +898,9 @@ pub fn definitions() -> Vec<Value> {
     defs.push(func("build_timeline","Parse and sort multiple artifacts into UTC CSV and JSONL in private session outputs outside evidence; undated events counted separately",json!({"sources":{"type":"array","items":source_schema()},"from":{"type":"string"},"to":{"type":"string"},"query":{"type":"string"},"max_files":{"type":"integer"},"max_records_per_file":{"type":"integer"},"max_events":{"type":"integer"}}),json!(["sources"])));
     let mut analysis = defs.last().expect("timeline definition").clone();
     analysis["function"]["name"] = json!("analyze_logs");
-    analysis["function"]["description"] = json!("Build a UTC timeline and cross-source evidence report from raw logs. Supply sources, e.g. [{\"path\":\".\"}]. Report incomplete coverage and verify leads at their source locators.");
+    analysis["function"]["description"] = json!(
+        "Build a UTC timeline and cross-source evidence report from raw logs. Supply sources, e.g. [{\"path\":\".\"}]. Report incomplete coverage and verify leads at their source locators."
+    );
     defs.push(analysis);
     defs
 }

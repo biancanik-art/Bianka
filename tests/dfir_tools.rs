@@ -293,7 +293,11 @@ fn analysis_correlates_raw_and_structured_sources_and_keeps_gaps_visible() {
     fs::write(t.path().join("auth.log.1"), raw).unwrap();
     fs::write(t.path().join("app.jsonl"), "{\"timestamp\":\"2026-01-01T08:00:00Z\",\"user\":\"demo\",\"ip\":\"192.0.2.1\"}\ninvalid\n").unwrap();
     fs::write(t.path().join("disk.E01"), b"synthetic").unwrap();
-    let r = w.execute_with_output("analyze_logs", &json!({"sources":[{"path":"."}]}), Some(out.path()));
+    let r = w.execute_with_output(
+        "analyze_logs",
+        &json!({"sources":[{"path":"."}]}),
+        Some(out.path()),
+    );
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["coverage_complete"], false);
     assert_eq!(r["summary"]["dated_exported"], 2);
@@ -301,13 +305,22 @@ fn analysis_correlates_raw_and_structured_sources_and_keeps_gaps_visible() {
     assert_eq!(r["summary"]["files_skipped"], 1);
     assert_eq!(r["summary"]["parse_errors"], 1);
     assert_eq!(r["analysis"]["shared_keys_found"], 2);
-    assert_eq!(r["analysis"]["cross_source"][0]["first"]["source"], "app.jsonl");
-    assert_eq!(r["analysis"]["cross_source"][0]["first_other_source"]["utc"], "2026-01-01T08:01:00Z");
+    assert_eq!(
+        r["analysis"]["cross_source"][0]["first"]["source"],
+        "app.jsonl"
+    );
+    assert_eq!(
+        r["analysis"]["cross_source"][0]["first_other_source"]["utc"],
+        "2026-01-01T08:01:00Z"
+    );
     assert_eq!(r["analysis"]["signals"][0]["pattern"], "login failed");
     for key in ["csv", "jsonl", "undated", "report", "analysis", "coverage"] {
         let path = std::path::Path::new(r["outputs"][key].as_str().unwrap());
         assert!(path.starts_with(out.path().canonicalize().unwrap()));
         assert!(path.is_file());
     }
-    assert_eq!(fs::read_to_string(t.path().join("auth.log.1")).unwrap(), raw);
+    assert_eq!(
+        fs::read_to_string(t.path().join("auth.log.1")).unwrap(),
+        raw
+    );
 }

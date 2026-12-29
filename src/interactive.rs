@@ -750,7 +750,10 @@ impl Chat {
                         self.cfg.backend == Backend::Ollama && !self.cloud,
                         "Local report saved. Disable cloud and select a local model for review."
                     );
-                    ensure!(self.model().is_some(), "Local report saved. Select a model for review.");
+                    ensure!(
+                        self.model().is_some(),
+                        "Local report saved. Select a model for review."
+                    );
                     self.allow_write = false;
                     self.allow_tasks = false;
                     self.cfg.profile = "dfir".into();
