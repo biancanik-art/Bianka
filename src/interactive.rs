@@ -295,7 +295,7 @@ impl Chat {
         };
         if self.model() != Some(name.as_str()) {
             self.mcp = None;
-        self.active = None;
+            self.active = None;
             self.cfg.model = Some(name.clone());
             self.cfg.save(&self.base)?;
         }
@@ -444,7 +444,13 @@ impl Chat {
     fn execute_active(&mut self) -> Result<()> {
         let (store, s) = self.active.as_mut().context("no active session")?;
         check_state_outside_workspace(&self.base, &s.settings.workspace)?;
-        run_with_mcp(store, s, &self.provider, self.cfg.max_turns,self.mcp.as_ref())?;
+        run_with_mcp(
+            store,
+            s,
+            &self.provider,
+            self.cfg.max_turns,
+            self.mcp.as_ref(),
+        )?;
         if matches!(s.status, Status::Paused) {
             println!("Paused. /resume continues this task; /new starts a separate one.");
         }
@@ -557,19 +563,44 @@ impl Chat {
             "/help" => help(),
             "/status" => self.describe(),
             "/mcp" => {
-                if arg=="off" {
-                    self.mcp=None;
-                } else if let Some(name)=arg.strip_prefix("connect ") {
-                    ensure!(!self.cloud && self.cfg.backend==Backend::Ollama && self.cfg.profile=="coding" && self.cfg.tools_enabled && self.model().is_some(),"select a local model, /cloud off, /profile coding and /protocol auto first");
-                    self.mcp=None;
-                    self.mcp=Some(bianka::mcp::Client::connect(&self.base,&self.workspace,name.trim())?);
-                } else if let Some(tool)=arg.strip_prefix("allow ") {
-                    self.mcp.as_mut().context("connect first")?.allow(tool.trim())?;
+                if arg == "off" {
+                    self.mcp = None;
+                } else if let Some(name) = arg.strip_prefix("connect ") {
+                    ensure!(
+                        !self.cloud
+                            && self.cfg.backend == Backend::Ollama
+                            && self.cfg.profile == "coding"
+                            && self.cfg.tools_enabled
+                            && self.model().is_some(),
+                        "select a local model, /cloud off, /profile coding and /protocol auto first"
+                    );
+                    self.mcp = None;
+                    self.mcp = Some(bianka::mcp::Client::connect(
+                        &self.base,
+                        &self.workspace,
+                        name.trim(),
+                    )?);
+                } else if let Some(tool) = arg.strip_prefix("allow ") {
+                    self.mcp
+                        .as_mut()
+                        .context("connect first")?
+                        .allow(tool.trim())?;
                 } else {
-                    ensure!(arg.is_empty() || arg=="tools","use /mcp for help");
+                    ensure!(arg.is_empty() || arg == "tools", "use /mcp for help");
                 }
-                println!("{}",safe(&self.mcp.as_ref().map(|c|c.status()).unwrap_or_else(||"MCP off".into())));
-                println!("Trusted local programs only (unsandboxed). Configure mcp.json in the state directory. /mcp connect NAME, /mcp tools, /mcp allow TOOL, /mcp off");
+                println!(
+                    "{}",
+                    safe(
+                        &self
+                            .mcp
+                            .as_ref()
+                            .map(|c| c.status())
+                            .unwrap_or_else(|| "MCP off".into())
+                    )
+                );
+                println!(
+                    "Trusted local programs only (unsandboxed). Configure mcp.json in the state directory. /mcp connect NAME, /mcp tools, /mcp allow TOOL, /mcp off"
+                );
             }
             "/models" => {
                 self.refresh()?;
@@ -852,11 +883,11 @@ impl Chat {
                     next.backend = Backend::Ollama;
                     next.endpoint = "http://127.0.0.1:11434".into();
                 } else if let Some(url) = match arg {
-                    "openai"=>Some("https://api.openai.com/v1"),
-                    "gemini"=>Some("https://generativelanguage.googleapis.com/v1beta/openai"),
-                    "claude"=>Some("https://api.anthropic.com/v1"),
-                    "zen"=>Some("https://opencode.ai/zen/v1"),
-                    _=>arg.strip_prefix("openai "),
+                    "openai" => Some("https://api.openai.com/v1"),
+                    "gemini" => Some("https://generativelanguage.googleapis.com/v1beta/openai"),
+                    "claude" => Some("https://api.anthropic.com/v1"),
+                    "zen" => Some("https://opencode.ai/inference/openai/v1"),
+                    _ => arg.strip_prefix("openai "),
                 } {
                     next.backend = Backend::Openai;
                     next.endpoint = url.trim().into();

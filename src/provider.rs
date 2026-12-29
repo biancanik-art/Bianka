@@ -246,12 +246,19 @@ impl Ollama {
                 );
                 let path = format!("{}/", url.path().trim_end_matches('/'));
                 url.set_path(&path);
-                let key = std::env::var("BIANKA_API_KEY")
+                let variable = match url.host_str() {
+                    Some("api.openai.com") => "OPENAI_API_KEY",
+                    Some("generativelanguage.googleapis.com") => "GEMINI_API_KEY",
+                    Some("api.anthropic.com") => "ANTHROPIC_API_KEY",
+                    Some("opencode.ai") => "OPENCODE_API_KEY",
+                    _ => "BIANKA_API_KEY",
+                };
+                let key = std::env::var(variable)
                     .ok()
                     .filter(|s| !s.trim().is_empty());
                 ensure!(
                     key.is_some() || url.scheme() == "http",
-                    "set BIANKA_API_KEY in the environment before launching Bianka"
+                    "set {variable} in the environment before launching Bianka"
                 );
                 (url, key)
             }
@@ -541,6 +548,9 @@ fn normalize_openai(raw: Value) -> Result<Value> {
 impl Ollama {
     fn openai_chat(&self, model: &str, messages: &[Value], tools: &[Value]) -> Result<Value> {
         let mut body = json!({"model":model,"messages":openai_history(messages)?,"stream":false});
+        if self.base.host_str() == Some("api.anthropic.com") {
+            body["max_tokens"] = json!(4096);
+        }
         let reasoning = self.apply_reasoning(model, &mut body);
         if tools.is_empty() {
             let mut r = normalize_openai(self.request("chat/completions", Some(&body))?)?;
