@@ -99,10 +99,10 @@ pub(crate) fn partition_table(workspace: &Workspace, arguments: &Value) -> Resul
     let args: Args =
         serde_json::from_value(arguments.clone()).context("invalid image arguments")?;
     let (format, files) = image_files(workspace, &args.path)?;
-    let executable = PathBuf::from(
-        std::env::var_os("BIANKA_MMLS")
-            .context("Install EWF-enabled Sleuth Kit and set BIANKA_MMLS to the absolute mmls path")?,
-    );
+    let executable =
+        PathBuf::from(std::env::var_os("BIANKA_MMLS").context(
+            "Install EWF-enabled Sleuth Kit and set BIANKA_MMLS to the absolute mmls path",
+        )?);
     ensure!(executable.is_absolute(), "BIANKA_MMLS must be absolute");
     let executable = executable.canonicalize()?;
     ensure!(

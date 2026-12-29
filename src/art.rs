@@ -978,8 +978,7 @@ pub fn assistant_answer(answer: &str, stderr: bool) {
     } else {
         io::stdout().is_terminal()
     };
-    let enabled =
-        terminal && color_enabled() && !std::env::var("TERM").is_ok_and(|t| t == "dumb");
+    let enabled = terminal && color_enabled() && !std::env::var("TERM").is_ok_and(|t| t == "dumb");
     #[cfg(windows)]
     let console = enabled
         .then(|| windows_console::Console::probe_stream(stderr))

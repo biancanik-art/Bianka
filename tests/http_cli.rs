@@ -34,6 +34,8 @@ fn server(responses: Vec<(u16, Value)>) -> (String, Requests, thread::JoinHandle
                     Err(e) => panic!("accept: {e}"),
                 }
             };
+            // Windows accepted sockets may inherit the listener nonblocking flag.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
