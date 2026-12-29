@@ -240,7 +240,6 @@ fn completion_values(command: &str) -> &'static [&'static str] {
         "/dfiir" => &["tools", "partitions", "disk", "log", "logs"],
         "/dfir" => &["on", "off", "skills"],
         "/skill" => &["create", "list", "delete"],
-        "/timeout" => &["off", "900", "1800", "3600"],
         "/codex" => &["login", "status", "local"],
         "/claude" => &["login", "status"],
         "/mcp" => &["connect", "tools", "allow", "off"],
@@ -284,7 +283,7 @@ fn describe_command(cmd: &str) -> &'static str {
         "/partitions" => "read disk/E01 partition layout (needs KDFT or mmls)",
         "/protocol" => "tool handling: auto|native|text|off",
         "/provider" => "ollama|openai|claude|gemini|zen (opencode)|openai URL",
-        "/timeout" => "idle timeout in seconds (or off for no limit)",
+        "/timeout" => "model request timeout in seconds",
         "/turns" => "unattended model-turn budget",
         "/write" => "on|off: allow workspace edits (coding only)",
         _ => "",
@@ -499,7 +498,7 @@ fn help() {
   /profile <general|dfir|coding>   Choose a skill profile
   /write <on|off>      Authorize workspace edits (coding only; not saved)
   /context <tokens|default>        Set context request; keep history
-  /timeout <seconds|off>  Set idle read timeout (off = no limit)
+  /timeout <seconds>   Set model request timeout
   /history <bytes>     Set retained history byte guard
   /new                 Start a fresh conversation
   /sessions            List saved conversations
@@ -695,14 +694,7 @@ impl Chat {
             self.cfg.reasoning().label()
         );
         println!("Waiting art: {} (/art to change)", self.cfg.art.label());
-        if self.cfg.timeout_secs == 0 {
-            println!("Request timeout: off (no limit)");
-        } else {
-            println!(
-                "Request timeout: {}s (idle per chunk)",
-                self.cfg.timeout_secs
-            );
-        }
+        println!("Request timeout: {}s", self.cfg.timeout_secs);
         if let Some((_, s)) = &self.active {
             println!("Session: {} ({:?})\n", s.id, s.status);
         }
@@ -1545,20 +1537,14 @@ impl Chat {
                 }
             }
             "/timeout" => {
-                let n = if arg.eq_ignore_ascii_case("off") || arg.eq_ignore_ascii_case("none") {
-                    0
-                } else {
-                    arg.parse::<u64>()
-                        .context("usage: /timeout <seconds|off>")?
-                };
-                ensure!(n <= 86_400, "timeout must be off (0) or 1..86400 seconds");
+                let n = arg.parse::<u64>().context("usage: /timeout <seconds>")?;
+                ensure!(
+                    (1..=86_400).contains(&n),
+                    "timeout must be 1..86400 seconds"
+                );
                 self.cfg.timeout_secs = n;
                 self.update_limits()?;
-                if n == 0 {
-                    println!("Request timeout: off (no limit, saved).");
-                } else {
-                    println!("Request timeout: {n}s idle per chunk (saved).");
-                }
+                println!("Request timeout: {n}s (saved).");
             }
             "/history" => {
                 let n = arg.parse::<usize>().context("usage: /history <bytes>")?;
